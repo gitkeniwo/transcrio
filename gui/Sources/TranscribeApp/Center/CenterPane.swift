@@ -96,11 +96,22 @@ struct ProblemView: View {
                             Button("Show Transcript in Finder") { model.revealUnsaved(item.id) }.buttonStyle(FlatButtonStyle())
                         }
                     } else {
-                        BannerCard(tone: .red, systemImage: "xmark", title: "This file failed", message: error) {
+                        BannerCard(tone: .red, systemImage: "xmark", title: "This file failed",
+                                   message: StatusText.friendlyError(error)) {
                             Button("Retry") { model.retry(item.id) }
                                 .buttonStyle(FlatButtonStyle(prominent: true))
                             Button("Show in Finder") { model.reveal([item.path]) }.buttonStyle(FlatButtonStyle())
                         }
+                    }
+                    if StatusText.friendlyError(error) != error {
+                        DisclosureGroup("Details") {
+                            Text(error)
+                                .font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .font(.system(size: 12))
+                        .id(item.id)
                     }
                 } else {
                     BannerCard(tone: .gray, systemImage: "stop.fill", title: "Stopped at \(Formatting.clock(stoppedAt))",

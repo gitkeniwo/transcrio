@@ -282,8 +282,7 @@ enum DevSupport {
         after("TRANSCRIBE_AGAIN_SHEET") { n in entry(n).map { model.requestAgain([$0]) } }
         after("TRANSCRIBE_AGAIN") { n in
             guard let id = entry(n), let e = model.library[id] else { return }
-            model.transcribeAgain([id], model: ModelChoice(rawValue: e.options.model) == .accurate ? .fast : .accurate,
-                                  language: e.options.language, context: e.options.context)
+            model.transcribeAgain([id], with: AgainOptions(model: ModelChoice(rawValue: e.options.model) == .accurate ? .fast : .accurate))
             model.startSelected()
         }
         after("TRANSCRIBE_EXPORT") { spec in

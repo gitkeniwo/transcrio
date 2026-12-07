@@ -15,7 +15,8 @@ struct EntryFinishedView: View {
     /// nil: the default (first prepared format, else txt from the transcript).
     @State private var picked: OutputFormat? = DevSupport.previewFormat
     @State private var loaded: [String: FinishedView.Loaded] = [:]
-    @State private var json: (key: String, lines: [String])?
+    /// `text` is nil when transcript.json couldn't be read: there is nothing to copy then.
+    @State private var json: (key: String, lines: [String], text: String?)?
     @State private var failure: String?
     @State private var preview = PreviewController()
 
@@ -140,13 +141,13 @@ struct EntryFinishedView: View {
         let ts = f.takesTimestamps && model.exportTimestamps
         if f == .json {
             let url = model.library.transcriptURL(entry)
-            let lines = await Task.detached { () -> [String] in
-                guard let data = try? Data(contentsOf: url) else { return ["transcript.json is missing."] }
+            let text = await Task.detached { () -> String? in
+                guard let data = try? Data(contentsOf: url) else { return nil }
                 let pretty = (try? JSONSerialization.jsonObject(with: data))
                     .flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) }
-                return String(decoding: pretty ?? data, as: UTF8.self).components(separatedBy: "\n")
+                return String(decoding: pretty ?? data, as: UTF8.self)
             }.value
-            json = (key, lines)
+            json = (key, text?.components(separatedBy: "\n") ?? ["transcript.json is missing."], text)
             return
         }
         guard loaded[key] == nil else { return }
@@ -216,16 +217,19 @@ struct EntryFinishedView: View {
                 .help(result.noticeCount == 1 ? "1 notice · show in the inspector" : "\(result.noticeCount) notices · show in the inspector")
             }
             Spacer(minLength: 4)
+            // The text on screen: the JSON on its tab, else the loaded document.
+            let copyable = f == .json ? json.flatMap { $0.key == loadKey ? $0.text : nil } : doc?.raw
             Button {
-                guard let doc else { return }
+                guard let copyable else { return }
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(doc.raw, forType: .string)
-                model.show(Toast(pane: .center, text: Toast.styled(WordCount.copiedMessage(doc.raw))))
+                NSPasteboard.general.setString(copyable, forType: .string)
+                let message = f == .json ? "Copied **transcript.json**" : WordCount.copiedMessage(copyable)
+                model.show(Toast(pane: .center, text: Toast.styled(message)))
             } label: {
                 Label("Copy", systemImage: "doc.on.doc")
             }
             .buttonStyle(FlatButtonStyle())
-            .disabled(doc == nil && f != .json)
+            .disabled(copyable == nil)
             SplitButton(title: "Save", systemImage: "arrow.down.circle", help: "Save \(f.rawValue) to Downloads",
                         chevron: "chevron.down", action: { model.saveToDownloads([entry.id], formats: [f], pane: .center) }) {
                 Button("Save \(f.rawValue) to Downloads") { model.saveToDownloads([entry.id], formats: [f], pane: .center) }

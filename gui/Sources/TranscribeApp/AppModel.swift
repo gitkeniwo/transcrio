@@ -27,8 +27,9 @@ final class AppModel {
         case failed(message: String, tail: String)
     }
 
+    /// No "Done": finished files move to History, which has its own search.
     enum StatusFilter: String, CaseIterable, Identifiable {
-        case all = "All", ready = "Ready", queued = "Queued", working = "Working", done = "Done", failed = "Failed", stopped = "Stopped"
+        case all = "All", ready = "Ready", queued = "Queued", working = "Working", failed = "Failed", stopped = "Stopped"
         var id: String { rawValue }
     }
 
@@ -90,8 +91,6 @@ final class AppModel {
     var againRequest: AgainRequest?
     /// Remove from History… confirmation.
     var removeRequest: [LibraryEntry.ID]?
-    /// Files done this session (the "Done n / N" chip; done rows leave the queue).
-    var sessionDone = 0
     var libraryMove: LibraryMoveState?
     /// Job id → its staging folder.
     var stagingFolders: [String: URL] = [:]
@@ -258,7 +257,6 @@ final class AppModel {
             case .ready: return s == .ready
             case .queued: if case .queued = s { return true }; return false
             case .working: return s.isWorking
-            case .done: if case .done = s { return true }; if case .doneWithNotices = s { return true }; return false
             case .failed: if case .failed = s { return true }; return false
             case .stopped: if case .stopped = s { return true }; return false
             }

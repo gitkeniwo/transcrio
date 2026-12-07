@@ -256,8 +256,8 @@ public enum WordCount {
         return n
     }
 
-    public static func copiedMessage(_ text: String) -> String {
+    public static func copiedMessage(_ text: String, locale: Locale = .current) -> String {
         let n = count(text)
-        return n == 1 ? "Copied 1 word" : "Copied \(n.formatted(.number.locale(Locale(identifier: "en_US")))) words"
+        return n == 1 ? "Copied 1 word" : "Copied \(n.formatted(.number.locale(locale))) words"
     }
 }

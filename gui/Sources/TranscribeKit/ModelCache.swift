@@ -18,14 +18,26 @@ public enum CachedModel: String, Sendable, CaseIterable, Hashable {
         }
     }
 
-    /// Approximate download size, for "first run ≈4 GB" style hints.
-    public var approximateDownload: String {
+    /// Full download size and peak memory (GB) while running: the CLI catalog's figures, for
+    /// when the worker hasn't sent its catalog yet.
+    public var downloadBytes: Int64 {
         switch self {
-        case .asr1_7b: "≈4 GB"
-        case .asr0_6b: "≈1.5 GB"
-        case .aligner: "≈1.2 GB"
+        case .asr1_7b: 4_703_055_333
+        case .asr0_6b: 1_880_560_703
+        case .aligner: 1_840_013_484
         }
     }
+
+    public var ramGB: Double {
+        switch self {
+        case .asr1_7b: 8.2
+        case .asr0_6b: 3.2
+        case .aligner: 3.7
+        }
+    }
+
+    /// For "first run ≈4.7 GB" style hints.
+    public var approximateDownload: String { "≈" + Formatting.size(downloadBytes) }
 }
 
 /// Probes the Hugging Face cache. A model counts as cached when

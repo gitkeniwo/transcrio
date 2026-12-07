@@ -221,7 +221,7 @@ import Testing
     @Test func wordCounts() {
         #expect(WordCount.count("Hello there, world.") == 3)
         #expect(WordCount.copiedMessage("one") == "Copied 1 word")
-        #expect(WordCount.copiedMessage(Array(repeating: "w", count: 6412).joined(separator: " ")) == "Copied 6,412 words")
+        #expect(WordCount.copiedMessage(Array(repeating: "w", count: 6412).joined(separator: " "), locale: Locale(identifier: "en_US")) == "Copied 6,412 words")
     }
 }
 

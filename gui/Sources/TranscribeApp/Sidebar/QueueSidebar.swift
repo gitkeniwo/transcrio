@@ -284,7 +284,7 @@ struct QueueSidebar: View {
                     selectChips
                 } else {
                     HStack(spacing: 8) {
-                        let done = model.queue.doneCount + model.sessionDone, total = model.items.count + model.sessionDone
+                        let done = model.queue.doneCount + model.queue.archivedCount, total = model.items.count + model.queue.archivedCount
                         TintChip(title: "Done", value: total == 0 ? "—" : "\(done) / \(total)", tone: .purple)
                         if model.isRunning {
                             Ticking(interval: 5) { now in
