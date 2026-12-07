@@ -285,7 +285,7 @@ final class AppModel {
             }
         }
         if items.isEmpty { return "Ready" }
-        if libraryUnavailable != nil, hasWaiting { return "Waiting · library unreadable" }
+        if libraryUnavailable != nil, hasWaiting { return "Library unreadable" }
         let ready = readyIDs.count
         if ready > 0 { return ready == 1 ? "1 file ready" : "\(ready) files ready" }
         let done = queue.doneCount
