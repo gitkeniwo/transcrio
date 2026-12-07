@@ -347,6 +347,64 @@ def test_cancelled_download_in_a_job_also_sends_model_error(worker, audio):
     assert worker.names().count("model_error") == 1
 
 
+def test_cancel_download_stops_a_download_a_job_started(worker, audio, tmp_path):
+    FakeBackend.download_on_load = True
+    FakeBackend.download_gate = threading.Event()
+    worker.send(job("j1", audio, model="Qwen/Qwen3-ASR-0.6B"))
+    worker.wait_event("progress", "j1", stage="download", progress=0.5)
+    worker.send({"op": "remove_model", "model": "0.6b"})
+    assert worker.wait_event("model_error", model="0.6b")["error"] == "is downloading"
+    worker.send({"op": "cancel_download", "model": "0.6b"})
+    time.sleep(0.2)
+    FakeBackend.download_gate.set()
+    err = worker.wait_event("file_error", "j1")
+    assert "download of Qwen3-ASR 0.6B was cancelled" in err["error"]
+    assert worker.wait_event("model_error", cancelled=True) == {
+        "event": "model_error", "model": "0.6b", "error": "cancelled", "cancelled": True,
+    }  # fmt: skip
+    assert "not downloading" not in [e.get("error") for e in worker.events()]
+    assert "file_stopped" not in worker.names("j1") and "file_done" not in worker.names("j1")
+    # The worker carries on: the next job runs normally.
+    FakeBackend.download_gate = None
+    worker.send(job("j2", audio, model="a", output_dir=str(tmp_path)))
+    worker.wait_event("file_done", "j2")
+
+
+def test_cancel_download_of_another_model_leaves_the_job_alone(worker, audio, tmp_path):
+    FakeBackend.download_on_load = True
+    FakeBackend.download_gate = threading.Event()
+    worker.send(job("j1", audio, model="Qwen/Qwen3-ASR-0.6B", output_dir=str(tmp_path)))
+    worker.wait_event("progress", "j1", stage="download", progress=0.5)
+    worker.send({"op": "cancel_download", "model": "1.7b"})
+    assert worker.wait_event("model_error", model="1.7b")["error"] == "not downloading"
+    FakeBackend.download_gate.set()
+    worker.wait_event("file_done", "j1")
+
+
+def test_cancel_download_stops_an_align_that_downloads_the_aligner(worker, audio, tmp_path, monkeypatch):
+    gate = threading.Event()
+
+    def align_chunk(self, audio, chunk, language, request, emit, should_cancel=None):
+        for p in (0.0, 0.5):
+            emit({"event": "progress", "stage": "download", "progress": p, "model": "Qwen/Qwen3-ForcedAligner-0.6B",
+                  "model_id": "aligner", "downloaded_bytes": int(p * 10), "total_bytes": 10})  # fmt: skip
+        gate.wait(5)
+        if should_cancel and should_cancel():
+            raise Cancelled()
+        raise AssertionError("the download should have been cancelled")
+
+    monkeypatch.setattr(FakeBackend, "align_chunk", align_chunk)
+    src = saved_transcript(tmp_path)
+    worker.send({"op": "align", "id": "a1", "transcript": str(src), "source": str(audio)})
+    worker.wait_event("progress", "a1", stage="download", progress=0.5)
+    worker.send({"op": "cancel_download", "model": "aligner"})
+    time.sleep(0.2)
+    gate.set()
+    err = worker.wait_event("align_error", "a1")
+    assert err["cancelled"] is False and "download of Qwen3 Forced Aligner was cancelled" in err["message"]
+    assert worker.wait_event("model_error", model="aligner")["cancelled"] is True
+
+
 def test_download_events_during_a_job_carry_its_id(worker, audio):
     FakeBackend.download_on_load = True
     worker.send(job("j1", audio))
