@@ -179,8 +179,12 @@ class Qwen3MLXBackend(Backend):
         final = canonicalize_language(detected) or detected
         text = join_text_parts([c.text for c in chunks], final).strip()
         language = final if request.language is not None else reconcile_language(final, text)
+        # Each segment keeps the language its chunk was aligned in (the forced one, else the
+        # chunk's own), so a later re-alignment can do the same.
         segments = [
-            Segment(text=c.text.strip(), start=c.start, end=c.end) for c in chunks if c.text.strip()
+            Segment(text=c.text.strip(), start=c.start, end=c.end, language=forced or c.language)
+            for c in chunks
+            if c.text.strip()
         ]
         transcript = Transcript(
             text=text,

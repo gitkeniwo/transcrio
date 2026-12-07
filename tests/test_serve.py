@@ -900,6 +900,7 @@ def test_transcript_path_alongside_formats_and_default_formats(worker, audio, tm
     done = worker.wait_event("file_done", "j1")
     assert set(done["outputs"]) == {"txt"} and done["transcript"] == str(master)
     assert json.loads(master.read_text())["cues"] is None  # no align, no srt: no cues
+    assert [seg["language"] for seg in json.loads(master.read_text())["segments"]] == ["English"] * 3
     worker.send(job("j2", audio, formats=[], output_dir=str(tmp_path / "o2")))  # empty without a master: md
     assert set(worker.wait_event("file_done", "j2")["outputs"]) == {"md"}
     assert "transcript" not in worker.wait_event("file_done", "j2")

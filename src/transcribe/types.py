@@ -29,6 +29,9 @@ class Segment:
     start: float
     end: float
     speaker: Optional[str] = None
+    # The language this span was transcribed in, for segments of a multi-language file (re-alignment
+    # uses it); None on cues and in transcripts saved before it was recorded.
+    language: Optional[str] = None
 
 
 class Cancelled(Exception):
@@ -118,7 +121,12 @@ class Transcript:
         self.notices.append(Notice(code, message, rounded))
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        for key in ("segments", "cues"):  # "language" only where it is known, so cues stay as they were
+            for s in d.get(key) or []:
+                if s.get("language") is None:
+                    s.pop("language", None)
+        return d
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Transcript":
@@ -162,5 +170,8 @@ class Transcript:
 
 
 def _segment(d: dict[str, Any]) -> Segment:
-    speaker = d.get("speaker")
-    return Segment(str(d["text"]), float(d["start"]), float(d["end"]), str(speaker) if speaker is not None else None)
+    speaker, language = d.get("speaker"), d.get("language")
+    return Segment(
+        str(d["text"]), float(d["start"]), float(d["end"]),
+        str(speaker) if speaker is not None else None, str(language) if language else None,
+    )  # fmt: skip

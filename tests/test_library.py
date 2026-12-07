@@ -21,7 +21,7 @@ def full_transcript() -> Transcript:
         duration=61.5,
         backend="qwen3-mlx",
         model="Qwen/Qwen3-ASR-1.7B",
-        segments=[Segment("Hello there.", 0.0, 30.0), Segment("General Kenobi.", 30.0, 61.5, speaker="B")],
+        segments=[Segment("Hello there.", 0.0, 30.0, language="English"), Segment("General Kenobi.", 30.0, 61.5, speaker="B")],
         cues=[Segment("Hello there.", 0.12, 1.5), Segment("General Kenobi.", 30.2, 31.75)],
         cue_timing="aligned",
         words=[Word("Hello", 0.12, 0.5), Word("there.", 0.6, 1.5)],
@@ -226,3 +226,57 @@ def test_align_chinese_keeps_text_and_source(tmp_path, capsys, fake_backend, mon
     data = json.loads(src.read_text(encoding="utf-8"))
     assert data["source"] == "讲座.m4a" and data["cues"][0]["text"] == "你好 世界"
     assert "你好" in src.read_text(encoding="utf-8")  # not \u-escaped
+
+
+def test_segment_language_is_saved_only_where_known():
+    data = json.loads(render("json", full_transcript(), ExportOptions()))
+    assert data["segments"][0]["language"] == "English"
+    assert "language" not in data["segments"][1] and all("language" not in c for c in data["cues"])
+
+
+def mixed_transcript() -> Transcript:
+    """English, then a stretch the model heard as Thai (no forced aligner for it)."""
+    return Transcript(text="hello there sawasdee krap", language="English", duration=40.0, backend="fake",
+                      model="fake/default", segments=[Segment("hello there", 0.0, 30.0, language="English"),
+                                                      Segment("sawasdee krap", 30.0, 40.0, language="Thai")])  # fmt: skip
+
+
+@pytest.fixture
+def aligns_some(fake_backend, monkeypatch):
+    """The fake aligns English only; other languages fall back to estimated cues, as Qwen3 does."""
+    seen: list[str] = []
+    real = FakeBackend.align_chunk
+
+    def align_chunk(self, audio, chunk, language, request, emit, should_cancel=None):
+        seen.append(language)
+        FakeBackend.aligns = language == "English"
+        return real(self, audio, chunk, language, request, emit, should_cancel)
+
+    monkeypatch.setattr(FakeBackend, "align_chunk", align_chunk)
+    monkeypatch.setattr(FakeBackend, "info", dataclasses.replace(FakeBackend.info, aligned_languages=frozenset({"English"})))
+    return seen
+
+
+def test_align_uses_each_segments_own_language(tmp_path, capsys, aligns_some):
+    src = save(tmp_path, mixed_transcript())
+    assert cli.main(["align", str(src), str(make_wav(tmp_path / "a.wav", 40)), "--progress", "none"]) == 0
+    assert aligns_some == ["English", "Thai"]
+    data = json.loads(src.read_text())
+    assert data["cue_timing"] == "mixed"
+    assert [n["code"] for n in data["notices"]] == ["timing_estimated"]
+    assert data["notices"][0]["spans"] == [[30.0, 40.0]]
+    assert [s.get("language") for s in data["segments"]] == ["English", "Thai"]
+
+
+def test_align_runs_when_only_some_segments_have_an_aligner(tmp_path, capsys, aligns_some):
+    t = mixed_transcript()
+    t.language = "Thai"  # the file was named after a first chunk the aligner can't do
+    src = save(tmp_path, t)
+    assert cli.main(["align", str(src), str(make_wav(tmp_path / "a.wav", 40)), "--progress", "none"]) == 0
+    assert aligns_some == ["English", "Thai"]
+
+
+def test_align_of_an_old_transcript_uses_the_file_language(tmp_path, capsys, aligns_some):
+    src = save(tmp_path, estimated_transcript())  # segments carry no language
+    assert cli.main(["align", str(src), str(make_wav(tmp_path / "a.wav", 40)), "--progress", "none"]) == 0
+    assert aligns_some == ["English", "English"]
