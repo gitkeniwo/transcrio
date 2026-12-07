@@ -272,6 +272,8 @@ public enum WorkerLoss: Sendable, Equatable {
 /// events and reads rows back. The GUI owns the order and hands the worker one job at a time.
 public struct QueueModel: Sendable {
     public private(set) var items: [FileItem] = []
+    /// Where each id is in `items`, so lookups by id don't scan large batches.
+    private var positions: [FileItem.ID: Int] = [:]
     /// Up next, in run order.
     public private(set) var upNext: [FileItem.ID] = []
     /// The file the worker is running (sent and not finished).
@@ -292,7 +294,11 @@ public struct QueueModel: Sendable {
     public var hasWork: Bool { currentID != nil || !upNext.isEmpty }
 
     public subscript(id: FileItem.ID) -> FileItem? {
-        items.first { $0.id == id }
+        positions[id].map { items[$0] }
+    }
+
+    private mutating func reindex() {
+        positions = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($1.id, $0) })
     }
 
     public var currentItem: FileItem? { currentID.flatMap { self[$0] } }
@@ -304,11 +310,13 @@ public struct QueueModel: Sendable {
     @discardableResult
     public mutating func add(_ urls: [URL], options: TranscribeOptions = TranscribeOptions(), queue: Bool = false)
         -> [FileItem.ID] {
+        var live = Set(items.lazy.filter { !$0.state.isTerminal }.map(\.path))
         var added: [FileItem.ID] = []
         if items.isEmpty, !urls.isEmpty { archivedCount = 0 }
         for url in urls {
             let item = FileItem(url: url, options: options)
-            guard !items.contains(where: { $0.path == item.path && !$0.state.isTerminal }) else { continue }
+            guard live.insert(item.path).inserted else { continue }
+            positions[item.id] = items.count
             items.append(item)
             added.append(item.id)
         }
@@ -317,7 +325,7 @@ public struct QueueModel: Sendable {
     }
 
     public mutating func update(_ id: FileItem.ID, _ change: (inout FileItem) -> Void) {
-        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = positions[id] else { return }
         change(&items[i])
     }
 
@@ -325,6 +333,7 @@ public struct QueueModel: Sendable {
     public mutating func remove(_ ids: Set<FileItem.ID>) {
         let keep = ids.subtracting(currentID.map { [$0] } ?? [])
         items.removeAll { keep.contains($0.id) }
+        reindex()
         upNext.removeAll { keep.contains($0) }
     }
 
@@ -338,6 +347,7 @@ public struct QueueModel: Sendable {
     /// Removes Done files.
     public mutating func clearFinished() {
         items.removeAll { $0.state.isTerminal }
+        reindex()
     }
 
     /// Changes one file's options; ignored for files whose options are read-only.
@@ -363,12 +373,13 @@ public struct QueueModel: Sendable {
     /// Overwrite on, listed right after the original. The original row and its outputs stay.
     @discardableResult
     public mutating func duplicateForRerun(_ id: FileItem.ID) -> FileItem.ID? {
-        guard let i = items.firstIndex(where: { $0.id == id }) else { return nil }
+        guard let i = positions[id] else { return nil }
         let original = items[i]
         var options = original.displayedOptions
         options.overwrite = true
         let copy = FileItem(url: original.url, duration: original.duration, kind: original.kind, options: options)
         items.insert(copy, at: i + 1)
+        reindex()
         return copy.id
     }
 

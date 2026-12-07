@@ -27,6 +27,28 @@ struct QueueStateTests {
         q.status(of: q[id]!, isCached: { _ in cached })
     }
 
+    // MARK: Lookup
+
+    @Test func lookupByIDFollowsInsertsAndRemovals() throws {
+        var (q, ids) = queue()
+        func consistent() {
+            for item in q.items { #expect(q[item.id] == item) }
+        }
+        let duplicated = q.duplicateForRerun(ids[0])  // inserted in the middle
+        let copy = try #require(duplicated)
+        consistent()
+        q.remove([ids[0]])
+        consistent()
+        #expect(q[ids[0]] == nil && q[copy] != nil)
+        q.update(ids[2]) { $0.state = .failed("x") }
+        q.clearFinished()
+        consistent()
+        #expect(q[ids[2]] == nil)
+        let more = q.add([URL(fileURLWithPath: "/tmp/q/d.m4a"), URL(fileURLWithPath: "/tmp/q/d.m4a")])
+        #expect(more.count == 1)  // the same path twice in one call is one row
+        consistent()
+    }
+
     // MARK: States
 
     @Test func addedFilesAreReadyWithTheirOwnOptions() {
