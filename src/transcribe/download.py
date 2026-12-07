@@ -25,11 +25,15 @@ def ensure_model(
     emit: ProgressCallback,
     should_cancel: CancelCheck | None = None,
     allow_patterns: list[str] = MODEL_PATTERNS,
+    needs: tuple[str, ...] = (),
 ) -> bool:
     """Download what is missing of `repo_id`, emitting progress. Returns True if anything downloaded.
 
     Progress covers the whole model: `total_bytes` is its full size and `downloaded_bytes` starts
     at what is already cached, so a resumed download picks up where the last one stopped.
+
+    A model already complete in the cache (config, all weights, and the files in `needs`) is not
+    checked against the Hub at all, so loading a downloaded model never touches the network.
 
     Best effort: when offline or the repo can't be listed, it returns False and lets the engine's
     own loader handle (or report) the problem. When `should_cancel()` turns true mid-download the
@@ -38,7 +42,9 @@ def ensure_model(
     huggingface_hub writes it to a per-process `<etag>.<id>.incomplete` name that no later
     download reuses.
     """
-    if Path(repo_id).exists():
+    from .models import local_snapshot
+
+    if Path(repo_id).exists() or local_snapshot(repo_id, needs) is not None:
         return False
     from huggingface_hub import snapshot_download
 

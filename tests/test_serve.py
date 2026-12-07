@@ -776,6 +776,39 @@ def test_cancelled_download_leaves_only_real_bytes(hf_home, fake_hub_download, m
     assert models.status("Qwen/Qwen3-ASR-0.6B") == ("partial", 2)
 
 
+def test_a_complete_cached_model_is_not_checked_against_the_hub(hf_home, monkeypatch):
+    import huggingface_hub
+
+    from transcribe import download
+
+    calls: list[str] = []
+
+    def offline(repo_id, *a, **k):
+        calls.append(repo_id)
+        raise OSError("offline")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", offline)
+    fake_repo(hf_home, "Qwen/Qwen3-ASR-0.6B", complete=True)
+    events: list[dict] = []
+    assert download.ensure_model("Qwen/Qwen3-ASR-0.6B", events.append) is False
+    assert events == [] and calls == []
+    snap = models.local_snapshot("Qwen/Qwen3-ASR-0.6B")
+    assert snap is not None and (snap / "config.json").exists()
+    # Missing a file the loader needs: not complete, so the Hub is asked.
+    assert models.local_snapshot("Qwen/Qwen3-ASR-0.6B", ("vocab.json",)) is None
+    assert download.ensure_model("Qwen/Qwen3-ASR-0.6B", events.append, needs=("vocab.json",)) is False
+    assert calls == ["Qwen/Qwen3-ASR-0.6B"]
+
+
+def test_a_partial_model_is_still_completed(hf_home, fake_hub_download, monkeypatch):
+    download, events = fake_hub_download
+    fake_repo(hf_home, "Qwen/Qwen3-ASR-0.6B", complete=False)
+    ran: list[str] = []
+    monkeypatch.setattr(download, "_run_child", lambda repo_id, *a: ran.append(repo_id))
+    assert download.ensure_model("Qwen/Qwen3-ASR-0.6B", events.append)
+    assert ran == ["Qwen/Qwen3-ASR-0.6B"] and models.local_snapshot("Qwen/Qwen3-ASR-0.6B") is None
+
+
 def test_cancel_keeps_the_partial_files_of_other_downloads(hf_home, fake_hub_download, monkeypatch):
     from filelock import FileLock
 

@@ -116,6 +116,18 @@ def _complete(repo: str) -> bool:
     return (snap / "model.safetensors").exists()
 
 
+def local_snapshot(repo: str, needs: tuple[str, ...] = ()) -> Path | None:
+    """The cached snapshot of `repo` when it is complete and has every file in `needs`, else None.
+
+    Read from disk only: a model that is all there can be loaded from this folder without asking
+    the Hub anything.
+    """
+    snap = _snapshot(repo)
+    if snap is None or not _complete(repo) or not all((snap / name).exists() for name in needs):
+        return None
+    return snap
+
+
 def status(repo: str) -> tuple[str, int]:
     """(`not_downloaded` | `partial` | `downloaded`, bytes_on_disk) for a repo."""
     size = bytes_on_disk(repo)
