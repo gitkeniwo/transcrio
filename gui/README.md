@@ -1,9 +1,8 @@
 # Transcrio for macOS
 
 A native SwiftUI front end for the `transcribe` CLI in this repository. The app never runs
-Python or does any speech recognition itself. It starts one `transcribe run … --json --progress ndjson`
-process per batch, reads the NDJSON events from stderr and the summary from stdout, and stops a
-batch with SIGTERM.
+Python or does any speech recognition itself. It starts one resident `transcribe serve` process,
+sends jobs and cancellations to its stdin as JSON lines, and reads NDJSON events from its stdout.
 
 Requires macOS 14 or later, Apple Silicon (for the MLX backend), Xcode 16 / Swift 6, and ffmpeg.
 It has no third-party dependencies.

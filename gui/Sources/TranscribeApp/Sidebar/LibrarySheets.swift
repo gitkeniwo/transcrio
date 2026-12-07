@@ -7,13 +7,11 @@ struct TranscribeAgainSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     var request: AgainRequest
-    @State private var choice: ModelChoice = .accurate
-    @State private var language: String?
-    @State private var context: [String] = []
+    /// nil fields keep each file's own value.
+    @State private var again = AgainOptions()
     @State private var loaded = false
 
     private var entries: [LibraryEntry] { request.entries.compactMap { model.library[$0] } }
-    private var first: LibraryEntry? { entries.first }
 
     var body: some View {
         let entries = entries
@@ -45,27 +43,55 @@ struct TranscribeAgainSheet: View {
 
             if ready > 0 {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                    let used = entries.filter { !model.sourceMissing($0) }.map(\.options)
+                    let shared = AgainOptions(shared: used)
                     GridRow {
-                        label("Model", changed: first.map { choice.rawValue != $0.options.model } ?? false)
-                        Picker("Model", selection: $choice) {
-                            Text("1.7B Accurate").tag(ModelChoice.accurate)
-                            Text("0.6B Fast").tag(ModelChoice.fast)
+                        label("Model", changed: again.model.map { m in used.contains { $0.model != m.rawValue } } ?? false)
+                        HStack(spacing: 8) {
+                            Picker("Model", selection: $again.model) {
+                                Text("1.7B Accurate").tag(ModelChoice?.some(.accurate))
+                                Text("0.6B Fast").tag(ModelChoice?.some(.fast))
+                            }
+                            .pickerStyle(.segmented).labelsHidden().fixedSize()
+                            if shared.model == nil {
+                                if again.model == nil {
+                                    Text(Self.keepOwn).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                                } else {
+                                    ResetButton(title: Self.keepOwn) { again.model = nil }
+                                }
+                            }
                         }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize()
                     }
                     GridRow {
-                        label("Language", changed: first.map { language != $0.options.language } ?? false)
-                        Menu(Languages.name(for: language)) {
-                            Button("Auto-detect") { language = nil }
+                        label("Language", changed: again.language.map { l in used.contains { $0.language != l.code } } ?? false)
+                        Menu(again.language.map { Languages.name(for: $0.code) } ?? Self.keepOwn) {
+                            if shared.language == nil {
+                                Button(Self.keepOwn) { again.language = nil }
+                                Divider()
+                            }
+                            Button("Auto-detect") { again.language = .init(nil) }
                             Divider()
-                            ForEach(Languages.all) { l in Button(l.name) { language = l.code } }
+                            ForEach(Languages.all) { l in Button(l.name) { again.language = .init(l.code) } }
                         }
                         .fixedSize()
                         .accessibilityLabel("Language")
                     }
                     GridRow(alignment: .top) {
-                        label("Context", changed: first.map { context != $0.options.context } ?? false).padding(.top, 4)
-                        TokenField(tokens: $context)
+                        label("Context", changed: again.context.map { c in used.contains { $0.context != c } } ?? false)
+                            .padding(.top, 4)
+                        VStack(alignment: .leading, spacing: 4) {
+                            TokenField(tokens: Binding(get: { again.context ?? [] }, set: { again.context = $0 }))
+                            if shared.context == nil {
+                                HStack(spacing: 6) {
+                                    Text(again.context == nil ? "Each file keeps its own terms until you add some."
+                                                              : "These terms replace each file’s own.")
+                                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                                    if again.context != nil {
+                                        ResetButton(title: Self.keepOwn) { again.context = nil }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 Text("Formats in the library are made again from the new transcript. Copies you saved outside the library aren’t changed.")
@@ -77,7 +103,7 @@ struct TranscribeAgainSheet: View {
                 Spacer()
                 Button("Cancel") { close() }.keyboardShortcut(.cancelAction)
                 Button(ready > 1 ? "Add \(ready) to Queue" : "Add to Queue") {
-                    model.transcribeAgain(request.entries, model: choice, language: language, context: context)
+                    model.transcribeAgain(request.entries, with: again)
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -87,13 +113,15 @@ struct TranscribeAgainSheet: View {
         .padding(20)
         .frame(width: 440)
         .onAppear {
-            guard !loaded, let e = first else { return }
+            let all = self.entries
+            guard !loaded, !all.isEmpty else { return }
             loaded = true
-            choice = ModelChoice(rawValue: e.options.model) ?? .accurate
-            language = e.options.language
-            context = e.options.context
+            let ready = all.filter { !model.sourceMissing($0) }
+            again = AgainOptions(shared: (ready.isEmpty ? all : ready).map(\.options))
         }
     }
+
+    private static let keepOwn = "Keep each file’s own"
 
     private func close() {
         model.againRequest = nil

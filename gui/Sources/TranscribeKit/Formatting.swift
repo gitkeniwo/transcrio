@@ -31,10 +31,20 @@ public enum Formatting {
     }
 
     /// `12.4×` (audio seconds per processing second).
-    public static func speed(duration: Double?, elapsed: Double?) -> String {
+    public static func speed(duration: Double?, elapsed: Double?, locale: Locale = .current) -> String {
         guard let duration, let elapsed, elapsed > 0, duration > 0 else { return "–" }
         let x = duration / elapsed
-        return x >= 10 ? String(format: "%.0f×", x) : String(format: "%.1f×", x)
+        return times(x, locale: locale)
+    }
+
+    /// `12×`, or `9.5×` below ten, with the locale's decimal separator.
+    public static func times(_ x: Double, locale: Locale = .current) -> String {
+        String(format: x >= 10 ? "%.0f×" : "%.1f×", locale: locale, x)
+    }
+
+    /// `8.2 GB` of memory, with the locale's decimal separator.
+    public static func memory(gigabytes: Double, locale: Locale = .current) -> String {
+        gigabytes.formatted(.number.precision(.fractionLength(0...1)).locale(locale)) + " GB"
     }
 
     /// `1.2 MB`

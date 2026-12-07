@@ -138,6 +138,13 @@ struct GeneralSettings: View {
         case failed(String)
     }
 
+    /// The preloaded model is the default one; its memory figure comes from the CLI catalog.
+    private var preloadNote: String {
+        let choice = model.options.model
+        let ram = model.catalog[choice.rawValue]?.ramGB ?? choice.cacheModel.ramGB
+        return "Loading takes about 10 s, so the first file starts right away. The \(choice.rawValue.uppercased()) model needs about \(Formatting.memory(gigabytes: ram)) of memory while it runs."
+    }
+
     var body: some View {
         Form {
             Section {
@@ -158,7 +165,7 @@ struct GeneralSettings: View {
                 }
                 .onChange(of: idleUnload) { model.idleUnloadChanged() }
                 Toggle("Load model when the app opens", isOn: $preload)
-                Text("Loading takes about 10 s and keeps about 6 GB of memory in use, so the first file starts right away.")
+                Text(preloadNote)
                     .font(.callout).foregroundStyle(.secondary)
             } header: {
                 Text("Memory")

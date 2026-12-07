@@ -225,7 +225,7 @@ private struct ModelSection: View {
     private func name(_ c: ModelChoice) -> String { c == .accurate ? "1.7B Accurate" : "0.6B Fast" }
 
     private func size(_ c: ModelChoice) -> Int64 {
-        model.catalog[c.rawValue]?.sizeBytes ?? (c == .accurate ? 4_400_000_000 : 1_800_000_000)
+        model.catalog[c.rawValue]?.sizeBytes ?? c.cacheModel.downloadBytes
     }
 
     /// Aqua row under the dashed card: "Downloads 1.8 GB on first run" + Download now.
@@ -255,6 +255,7 @@ private struct ModelSection: View {
 
 /// `arrow.counterclockwise` before a changed control: back to the default value.
 struct ResetButton: View {
+    var title = "Reset to the default"
     var action: () -> Void
     var body: some View {
         Button(action: action) {
@@ -264,8 +265,8 @@ struct ResetButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(Palette.blue)
-        .help("Reset to the default")
-        .accessibilityLabel("Reset to default")
+        .help(title)
+        .accessibilityLabel(title)
     }
 }
 
@@ -653,7 +654,7 @@ private struct AlignedChips: View {
     }
 }
 
-/// Capsule tokens plus a text field; Return or comma adds a term.
+/// Capsule tokens plus a text field. Return, comma or leaving the field adds the term.
 struct TokenField: View {
     @Binding var tokens: [String]
     @State private var draft = ""
@@ -682,6 +683,7 @@ struct TokenField: View {
                 .frame(height: 22)
                 .focused($focused)
                 .onSubmit(commit)
+                .onChange(of: focused) { _, on in if !on { commit() } }
                 .onChange(of: draft) { _, v in if v.contains(",") { commit() } }
                 .onKeyPress(.delete) {
                     guard draft.isEmpty, !tokens.isEmpty else { return .ignored }
@@ -697,12 +699,60 @@ struct TokenField: View {
         .onTapGesture { focused = true }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Context terms")
+        .background(LeaveWatcher(active: !draft.isEmpty, leave: commit))
     }
 
     private func commit() {
-        let parts = draft.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        for p in parts where !tokens.contains(p) { tokens.append(p) }
+        guard !draft.isEmpty else { return }
+        let new = ContextTerms.adding(draft, to: tokens)
+        if new != tokens { tokens = new }
         draft = ""
+    }
+}
+
+/// Calls `leave` just before a click outside this view, or Return or ⌘R, is handled.
+/// A click on a button doesn't move keyboard focus on macOS, so without this a typed term
+/// would be missing from what Start or Add to Queue reads.
+private struct LeaveWatcher: NSViewRepresentable {
+    var active: Bool
+    var leave: () -> Void
+
+    func makeNSView(context: Context) -> Watcher { Watcher() }
+
+    func updateNSView(_ view: Watcher, context: Context) {
+        view.leave = leave
+        view.watch(active)
+    }
+
+    static func dismantleNSView(_ view: Watcher, coordinator: ()) { view.watch(false) }
+
+    final class Watcher: NSView {
+        var leave: () -> Void = {}
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func watch(_ on: Bool) {
+            if on, monitor == nil {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] e in
+                    self?.handle(e)
+                    return e
+                }
+            } else if !on, let m = monitor {
+                NSEvent.removeMonitor(m)
+                monitor = nil
+            }
+        }
+
+        private func handle(_ e: NSEvent) {
+            if e.type == .keyDown {
+                let isReturn = e.keyCode == 36 || e.keyCode == 76
+                let isStart = e.modifierFlags.contains(.command) && e.charactersIgnoringModifiers?.lowercased() == "r"
+                if isReturn || isStart { leave() }
+            } else if e.window !== window || !bounds.contains(convert(e.locationInWindow, from: nil)) {
+                leave()
+            }
+        }
     }
 }
 

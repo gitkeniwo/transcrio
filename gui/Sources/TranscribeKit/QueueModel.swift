@@ -280,6 +280,9 @@ public struct QueueModel: Sendable {
     /// Seconds without events, during `load`/`align`, before a missing model counts as downloading.
     public var stallThreshold: TimeInterval = 3
     private var jobCounter = 0
+    /// Finished files that left the list for History, in the current batch: they still count
+    /// as done. A file added to an empty list starts a new batch.
+    public private(set) var archivedCount = 0
 
     public init(clock: any QueueClock = SystemClock()) {
         self.clock = clock
@@ -302,6 +305,7 @@ public struct QueueModel: Sendable {
     public mutating func add(_ urls: [URL], options: TranscribeOptions = TranscribeOptions(), queue: Bool = false)
         -> [FileItem.ID] {
         var added: [FileItem.ID] = []
+        if items.isEmpty, !urls.isEmpty { archivedCount = 0 }
         for url in urls {
             let item = FileItem(url: url, options: options)
             guard !items.contains(where: { $0.path == item.path && !$0.state.isTerminal }) else { continue }
@@ -322,6 +326,13 @@ public struct QueueModel: Sendable {
         let keep = ids.subtracting(currentID.map { [$0] } ?? [])
         items.removeAll { keep.contains($0.id) }
         upNext.removeAll { keep.contains($0) }
+    }
+
+    /// Removes a finished file that is now in History, keeping it in the batch's count.
+    public mutating func archive(_ id: FileItem.ID) {
+        guard id != currentID, self[id] != nil else { return }
+        remove([id])
+        archivedCount += 1
     }
 
     /// Removes Done files.

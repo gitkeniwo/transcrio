@@ -284,7 +284,7 @@ private struct ModelCardView: View {
         return HStack(spacing: 10) {
             MetricTile(title: "On disk", value: info.bytesOnDisk > 0 ? Formatting.size(info.bytesOnDisk) : "—", tone: .purple,
                        caption: "measured in the cache")
-            MetricTile(title: "Memory while running", value: info.ramGB.map { String(format: "≈ %.0f GB", $0) } ?? "—", tone: .aqua,
+            MetricTile(title: "Memory while running", value: info.ramGB.map { "≈ \(Formatting.memory(gigabytes: $0))" } ?? "—", tone: .aqua,
                        caption: "of \(Int((Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824).rounded())) GB on this Mac")
             ZStack(alignment: .bottomTrailing) {
                 MetricTile(title: "Speed on this Mac",
@@ -391,10 +391,10 @@ private struct StatusBand: View {
     @ViewBuilder private var content: some View {
         switch state {
         case .notDownloaded:
-            Text("\(Formatting.size(info.sizeBytes)) to download.\(info.ramGB.map { String(format: " Needs about %.0f GB of memory to run.", $0) } ?? "")")
+            Text("\(Formatting.size(info.sizeBytes)) to download.\(info.ramGB.map { " Needs about \(Formatting.memory(gigabytes: $0)) of memory to run." } ?? "")")
                 .font(.system(size: 13))
         case .partial(let bytes):
-            Text("\(StatusText.gigabytes(bytes, of: info.sizeBytes)) on disk. The download was cancelled.")
+            Text("\(StatusText.gigabytes(bytes, of: info.sizeBytes)) on disk. The download didn’t finish.")
                 .font(.system(size: 13))
             ThinBar(value: Double(bytes) / Double(max(info.sizeBytes, 1)), tone: Palette.gray, height: 6)
         case .downloading(let f, let done, let total):

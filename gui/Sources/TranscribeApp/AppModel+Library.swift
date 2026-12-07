@@ -260,12 +260,11 @@ extension AppModel {
             guard let self else { return }
             let wasSelected = self.selection.contains(id)
             withAnimation(.easeInOut(duration: 0.25)) {
-                self.queue.remove([id])
+                self.queue.archive(id)
                 self.selection.remove(id)
             }
             self.waveforms[id] = nil
             self.liveTopTime[id] = nil
-            self.sessionDone += 1
             self.historyPulse += 1
             if wasSelected, self.selection.isEmpty { self.historySelection = [entry.id] }
             DispatchQueue.main.asyncAfter(deadline: .now() + (replaced ? 0 : 0.25)) { [weak self] in
@@ -300,15 +299,12 @@ extension AppModel {
     }
 
     /// Add to Queue: one row per entry whose source is there, with the sheet's options.
-    func transcribeAgain(_ ids: [LibraryEntry.ID], model: ModelChoice, language: String?, context: [String]) {
+    func transcribeAgain(_ ids: [LibraryEntry.ID], with again: AgainOptions) {
         var rows: [FileItem.ID] = []
         for id in ids {
             guard let entry = library[id], !sourceMissing(entry) else { continue }
             if let row = againRow(for: id) { rows.append(row.id); continue }
-            var o = options
-            o.model = model
-            o.language = language
-            o.contextTerms = context
+            var o = again.apply(to: options, entry: entry.options)
             let prepared = entry.preparedFormats
             if !prepared.isEmpty { o.formats = prepared }
             let url = entry.sourceURL

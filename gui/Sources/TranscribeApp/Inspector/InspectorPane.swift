@@ -239,7 +239,7 @@ private struct RunningInspector: View {
         if let dl = item.download { return dl.bytesPerSecond.map { "\(Formatting.size(Int64($0)))/s" } ?? "—" }
         guard let d = item.duration, progress > 0.03, elapsed > 1 else { return "—" }
         let x = d * progress / elapsed
-        return x >= 10 ? "≈ \(Int(x.rounded()))× realtime" : String(format: "≈ %.1f× realtime", x)
+        return "≈ \(Formatting.times(x)) realtime"
     }
 }
 
