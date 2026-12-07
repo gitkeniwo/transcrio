@@ -113,6 +113,41 @@ import Testing
         #expect(TranscriptSearchIndex.matches(of: "机器学习", in: zh).map(\.location) == [0, 10])
     }
 
+    /// The indexed search starts near the match instead of normalising and scanning the whole
+    /// transcript; its snippets are the same as `snippet(in:query:)` gives.
+    @Test func indexedSnippetsEqualWholeTextSnippets() {
+        // Long enough for many chunks, with folding that changes byte lengths before the matches.
+        let filler = String(repeating: "Ｃａｆé　naïve，résumé。\n\n今天我们聊一聊。 ", count: 200)
+        let texts = [
+            "early marker " + filler,
+            filler + "late marker here",
+            filler + "MÁRKER in the middle " + filler,
+            String(repeating: "x", count: 511) + "marker across a chunk edge " + filler,
+            filler + "e\u{301}clair marker then marker",  // decomposed accent
+        ]
+        var i = TranscriptSearchIndex()
+        for (n, text) in texts.enumerated() { i.set("\(n)", stamp: "1", text: text) }
+        for query in ["marker", "late marker", "cafe", "eclair", "聊一聊", "résumé。 今天", "abc"] {
+            let hits = i.search(query)
+            for (n, text) in texts.enumerated() {
+                var expected = TranscriptSearchIndex.snippet(in: text, query: query)
+                expected?.count = hits["\(n)"]?.count ?? 0
+                #expect(hits["\(n)"] == expected, "text \(n), query \(query)")
+            }
+        }
+    }
+
+    /// A keystroke over long transcripts whose match is at the very end.
+    @Test func lateMatchesStayFast() {
+        let long = String(repeating: "We talked about the weather and the news of the day. ", count: 1000) + "needle"
+        var i = TranscriptSearchIndex()
+        for n in 0..<200 { i.set("e\(n)", stamp: "1", text: long) }
+        var hits = 0
+        let search = ContinuousClock().measure { hits = i.search("NEEDLE").count }
+        #expect(hits == 200)
+        #expect(search < .milliseconds(600), "search took \(search)")
+    }
+
     /// Hundreds of hour-long transcripts: building is linear and a keystroke's search stays fast.
     @Test func staysFastWithHundredsOfLongEntries() {
         let paragraph = "This is a fairly ordinary sentence about the weather and the news of the day, repeated for length. "
