@@ -183,13 +183,13 @@ extension AppModel {
             var saved: [URL] = []
             var renamed: URL?
             var taken: Set<String> = []
+            var failures: [ExportReport.Failure] = []
+            var retry: (entry: LibraryEntry.ID, format: OutputFormat)?
             for id in ids {
                 guard let entry = library[id] else { continue }
                 switch await ensureFormats(id, formats) {
                 case .failure(let e):
-                    show(Toast(pane: pane, text: Toast.styled("Couldn’t make **\(ExportNaming.fileName(title: entry.title, format: formats[0]))** · \(e.message)"),
-                               failed: true))
-                    return
+                    failures += formats.map { .init(name: ExportNaming.fileName(title: entry.title, format: $0), reason: e.message) }
                 case .success(let files):
                     for f in formats {
                         guard let src = files[f] else { continue }
@@ -199,26 +199,18 @@ extension AppModel {
                         do {
                             try Self.place(src, at: url, replace: false)
                         } catch {
-                            let why = FileManager.default.isWritableFile(atPath: dir.path) ? error.localizedDescription : "Downloads isn’t writable"
-                            show(Toast(pane: pane, text: Toast.styled("Couldn’t save **\(name)** · \(why)"), failed: true,
-                                       saveAs: (id, f)))
-                            return
+                            failures.append(.init(name: name, reason: ExportReport.reason(error, writingInto: dir, called: "Downloads")))
+                            if retry == nil { retry = (id, f) }
+                            continue
                         }
                         if url.lastPathComponent != name { renamed = url }
                         saved.append(url)
                     }
                 }
             }
-            guard !saved.isEmpty else { return }
-            let text: String
-            if saved.count > 1 {
-                text = "Saved \(saved.count) files to Downloads"
-            } else if let renamed {
-                text = "Saved as **\(renamed.lastPathComponent)** · a file with that name was there"
-            } else {
-                text = "Saved **\(saved[0].lastPathComponent)** to Downloads"
-            }
-            show(Toast(pane: pane, text: Toast.styled(text), reveal: saved))
+            guard !saved.isEmpty || !failures.isEmpty else { return }
+            let text = ExportReport.downloads(saved: saved.map(\.lastPathComponent), renamed: renamed?.lastPathComponent, failures: failures)
+            show(Toast(pane: pane, text: Toast.styled(text), failed: !failures.isEmpty, reveal: saved, saveAs: retry))
         }
     }
 
@@ -363,19 +355,22 @@ extension AppModel {
             case .failure(let e):
                 show(Toast(pane: .sidebar, text: Toast.styled("Couldn’t save copies of **\(source.lastPathComponent)** · \(e.message)"), failed: true))
             case .success(let files):
-                var failed: [String] = []
+                var failures: [ExportReport.Failure] = []
                 for (f, url) in plan.destinations(source: source) {
-                    guard let src = files[f] else { failed.append(url.lastPathComponent); continue }
+                    guard let src = files[f] else {
+                        failures.append(.init(name: url.lastPathComponent, reason: "the worker didn’t write it"))
+                        continue
+                    }
                     do {
                         try FileManager.default.createDirectory(at: plan.directory, withIntermediateDirectories: true)
                         try Self.place(src, at: url, replace: plan.replace)
                     } catch {
-                        failed.append(url.lastPathComponent)
+                        failures.append(.init(name: url.lastPathComponent,
+                                              reason: ExportReport.reason(error, writingInto: plan.directory, called: plan.directory.lastPathComponent)))
                     }
                 }
-                if !failed.isEmpty {
-                    show(Toast(pane: .sidebar, text: Toast.styled("Couldn’t save **\(failed.joined(separator: ", "))** · \(plan.directory.lastPathComponent) isn’t writable"),
-                               failed: true))
+                if !failures.isEmpty {
+                    show(Toast(pane: .sidebar, text: Toast.styled(ExportReport.failed(failures)), failed: true))
                 }
                 for (f, url) in files where f != .json { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
             }

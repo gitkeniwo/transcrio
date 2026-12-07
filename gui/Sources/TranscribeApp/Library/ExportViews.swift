@@ -156,7 +156,9 @@ struct ToastView: View {
                 .foregroundStyle(toast.failed ? Palette.red : Palette.green)
             Text(toast.text)
                 .font(.system(size: 12.5))
-                .lineLimit(1).truncationMode(.middle)
+                // A failure carries the reason, which needs the second line in a narrow pane.
+                .lineLimit(toast.failed ? 2 : 1).truncationMode(.middle)
+                .help(toast.failed ? String(toast.text.characters) : "")
             if !toast.reveal.isEmpty {
                 Button("Show") {
                     NSWorkspace.shared.activateFileViewerSelecting(toast.reveal)
@@ -177,9 +179,10 @@ struct ToastView: View {
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 36)
-        .background(Palette.cardFill, in: Capsule())
-        .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
+        .padding(.vertical, 4)
+        .frame(minHeight: 36)
+        .background(Palette.cardFill, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Palette.hairline, lineWidth: 1))
         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
         .padding(.horizontal, 12)
         .padding(.bottom, 14)
