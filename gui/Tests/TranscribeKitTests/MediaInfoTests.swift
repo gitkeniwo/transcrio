@@ -31,6 +31,33 @@ import Testing
         #expect(p.terminationStatus == 0)
     }
 
+    @Test func foldersContributeMediaFromSubfolders() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("expand-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        for name in ["b.mp3", "a/c.m4a", "a/deep/d.wav", "notes.txt", ".hidden/e.mp3", "Thing.app/Contents/f.mp3", ".g.mp3"] {
+            let url = root.appendingPathComponent(name)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+        }
+        let found = MediaInfo.expandMediaFiles(root).map { $0.pathComponents.drop { $0 != root.lastPathComponent }.dropFirst().joined(separator: "/") }
+        #expect(found == ["a/c.m4a", "a/deep/d.wav", "b.mp3"])
+        let file = root.appendingPathComponent("notes.txt")
+        #expect(MediaInfo.expandMediaFiles(file) == [file])  // a chosen file is taken as it is
+    }
+
+    @Test func cancelledWaveformStopsDecoding() async throws {
+        let tmp = try TempDir()
+        let wav = tmp.url.appendingPathComponent("sine.wav")
+        try writeSineWAV(to: wav)
+        let task = Task { () -> Waveform? in
+            while !Task.isCancelled { await Task.yield() }
+            return await MediaInfo.waveform(wav)
+        }
+        task.cancel()
+        #expect(await task.value == nil)
+    }
+
     @Test func durationAndWaveformOfAudio() async throws {
         let tmp = try TempDir()
         let wav = tmp.url.appendingPathComponent("sine.wav")

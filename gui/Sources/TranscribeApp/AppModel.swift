@@ -63,7 +63,14 @@ final class AppModel {
     var liveTopTime: [FileItem.ID: Double] = [:]
 
     // Library. See AppModel+Library.swift.
-    var library: LibraryStore { didSet { syncSearchIndex() } }
+    var library: LibraryStore {
+        didSet {
+            syncSearchIndex()
+            refreshSources()
+        }
+    }
+    /// Which entries' source files are there.
+    let sources = SourceMonitor()
     /// The index couldn't be read: nothing is written to the library until it is fixed.
     var libraryUnavailable: String?
     var historyCollapsed = UserDefaults.standard.bool(forKey: SettingsKeys.historyCollapsed) {
@@ -99,6 +106,9 @@ final class AppModel {
     /// Quit was confirmed during a library move: quit once the move has stopped.
     @ObservationIgnored var quitAfterMove = false
     @ObservationIgnored var historyAnchorStorage: LibraryEntry.ID?
+    @ObservationIgnored var historyCache: HistoryCache?
+    /// Rows whose duration and waveform are still being read.
+    @ObservationIgnored private var mediaTasks: [FileItem.ID: Task<Void, Never>] = [:]
     @ObservationIgnored var moveCancel: CancelFlag?
 
     /// The Settings tab (Output's "Settings…" opens Library).
@@ -226,6 +236,8 @@ final class AppModel {
             libraryUnavailable = (error as? LocalizedError)?.errorDescription ?? "\(error)"
             showLibraryUnavailable()
         }
+        sources.onSystemChange = { [weak self] in self?.refreshSources() }
+        refreshSources()
     }
 
     // MARK: Derived
@@ -341,14 +353,15 @@ final class AppModel {
     /// Dropped or chosen files. Each is fingerprinted first: files already in the library don't
     /// enter the queue. A check that takes over a second shows a Checking… row.
     func add(_ urls: [URL]) {
-        let files = urls.flatMap(Self.expandMediaFiles)
-        guard !files.isEmpty else { return }
-        let placeholders = Task { @MainActor [weak self] () -> [FileItem.ID] in
-            try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled, let self else { return [] }
-            return self.addChecking(files)
-        }
         Task {
+            // A folder tree can take a while to walk.
+            let files = await Task.detached(priority: .userInitiated) { urls.flatMap(MediaInfo.expandMediaFiles) }.value
+            guard !files.isEmpty else { return }
+            let placeholders = Task { @MainActor [weak self] () -> [FileItem.ID] in
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self else { return [] }
+                return self.addChecking(files)
+            }
             let fingerprints = await Self.fingerprints(files)
             placeholders.cancel()
             finishAdd(files, fingerprints: fingerprints, placeholders: await placeholders.value)
@@ -357,7 +370,7 @@ final class AppModel {
 
     /// The same, synchronously (dev hooks and snapshots).
     func addNow(_ urls: [URL]) {
-        let files = urls.flatMap(Self.expandMediaFiles)
+        let files = urls.flatMap(MediaInfo.expandMediaFiles)
         var fps: [URL: SourceFingerprint] = [:]
         for f in files { fps[f] = try? SourceFingerprint.read(f) }
         finishAdd(files, fingerprints: fps, placeholders: [])
@@ -392,7 +405,7 @@ final class AppModel {
     func remove(_ ids: some Sequence<FileItem.ID>) {
         let set = Set(ids)
         queue.remove(set)
-        for id in set where queue[id] == nil { waveforms[id] = nil; liveTopTime[id] = nil }
+        for id in set where queue[id] == nil { cancelMedia(for: id); waveforms[id] = nil; liveTopTime[id] = nil }
         selection = selection.filter { queue[$0] != nil }
     }
 
@@ -400,33 +413,29 @@ final class AppModel {
 
     func clearFinished() {
         queue.clearFinished()
+        for id in mediaTasks.keys where queue[id] == nil { cancelMedia(for: id) }
         selection = selection.filter { queue[$0] != nil }
     }
 
+    private nonisolated static let mediaInfoLimit = ConcurrencyLimiter(limit: 4)
+    private nonisolated static let waveformLimit = ConcurrencyLimiter(limit: 4)
+
+    /// Reads the row's duration and waveform, a few files at a time, until the row is removed.
     func loadMedia(for id: FileItem.ID) {
         guard let url = queue[id]?.url else { return }
-        Task {
-            let info = await MediaInfo.load(url)
+        mediaTasks[id] = Task {
+            defer { mediaTasks[id] = nil }
+            guard let info = await Self.mediaInfoLimit.run({ await MediaInfo.load(url) }), !Task.isCancelled else { return }
             queue.update(id) { item in
                 if item.duration == nil { item.duration = info.duration }
                 item.kind = info.kind
             }
-            if let wave = await MediaInfo.waveform(url) { waveforms[id] = wave }
+            let wave = await Self.waveformLimit.run { await MediaInfo.waveform(url) } ?? nil
+            if let wave, queue[id] != nil { waveforms[id] = wave }
         }
     }
 
-    /// Files as given; folders contribute the media files directly inside them.
-    nonisolated static func expandMediaFiles(_ url: URL) -> [URL] {
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return [url] }
-        guard isDir.boolValue else { return [url] }
-        let contents = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.contentTypeKey],
-                                                                     options: [.skipsHiddenFiles])) ?? []
-        return contents.filter { u in
-            guard let type = try? u.resourceValues(forKeys: [.contentTypeKey]).contentType else { return false }
-            return type.conforms(to: .audiovisualContent)
-        }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-    }
+    func cancelMedia(for id: FileItem.ID) { mediaTasks.removeValue(forKey: id)?.cancel() }
 
     // MARK: Scheduling
 

@@ -44,12 +44,48 @@ public struct TranscriptSearchIndex: Sendable {
     public static let leadContext = 14
     public static let trailContext = 90
 
-    struct Doc: Sendable {
+    /// An entry's text made ready to search. Building one is the slow part (whole-transcript
+    /// normalising), so it can be done off the main thread and handed to `set`.
+    public struct Doc: Sendable {
         var stamp: String
         /// The transcript as one line (whitespace collapsed).
         var text: String
         /// `text` folded, as UTF-8.
         var folded: [UInt8]
+        /// Folding changes byte lengths, so every `chunk` characters this records where that
+        /// place is in `folded` and in `text`.
+        var marks: [(folded: Int, text: String.Index)]
+
+        static let chunk = 512
+
+        public init(stamp: String, text raw: String) {
+            var line = TranscriptSearchIndex.oneLine(raw)
+            line.makeContiguousUTF8()  // the regex returns a bridged string, slow to walk by Character
+            var folded: [UInt8] = []
+            folded.reserveCapacity(line.utf8.count)
+            var marks: [(folded: Int, text: String.Index)] = []
+            var from = line.startIndex
+            while from < line.endIndex {
+                let to = line.index(from, offsetBy: Self.chunk, limitedBy: line.endIndex) ?? line.endIndex
+                marks.append((folded.count, from))
+                folded.append(contentsOf: line[from..<to].folding(options: TranscriptSearchIndex.compare, locale: nil).utf8)
+                from = to
+            }
+            self.stamp = stamp
+            self.text = line
+            self.folded = folded
+            self.marks = marks
+        }
+
+        /// A place in `text` at or shortly before the byte at `offset` in `folded`.
+        func index(before offset: Int) -> String.Index {
+            var lo = 0, hi = marks.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if marks[mid].folded <= offset { lo = mid + 1 } else { hi = mid }
+            }
+            return lo > 0 ? marks[lo - 1].text : text.startIndex
+        }
     }
 
     private var docs: [String: Doc] = [:]
@@ -65,8 +101,11 @@ public struct TranscriptSearchIndex: Sendable {
     }
 
     public mutating func set(_ id: String, stamp: String, text: String) {
-        let line = Self.oneLine(text)
-        docs[id] = Doc(stamp: stamp, text: line, folded: Array(Self.fold(line).utf8))
+        set(id, Doc(stamp: stamp, text: text))
+    }
+
+    public mutating func set(_ id: String, _ doc: Doc) {
+        docs[id] = doc
     }
 
     /// Drops entries that left the library.
@@ -76,13 +115,15 @@ public struct TranscriptSearchIndex: Sendable {
 
     /// Indexed entries whose text contains `query`, each with its snippet. An empty query matches nothing.
     public func search(_ query: String) -> [String: SearchSnippet] {
-        let needle = Array(Self.fold(Self.oneLine(query)).utf8)
+        let q = Self.oneLine(query)
+        let needle = Array(Self.fold(q).utf8)
         guard !needle.isEmpty else { return [:] }
         var out: [String: SearchSnippet] = [:]
         for (id, doc) in docs {
-            let n = Self.occurrences(of: needle, in: doc.folded, cap: Self.countCap)
+            let (n, first) = Self.occurrences(of: needle, in: doc.folded, cap: Self.countCap)
             guard n > 0 else { continue }
-            var snippet = Self.snippet(in: doc.text, query: query) ?? SearchSnippet(before: "", match: "", after: String(doc.text.prefix(Self.trailContext)))
+            var snippet = Self.snippet(inLine: doc.text, query: q, from: doc.index(before: first))
+                ?? SearchSnippet(before: "", match: "", after: String(doc.text.prefix(Self.trailContext)))
             snippet.count = n
             out[id] = snippet
         }
@@ -118,9 +159,15 @@ public struct TranscriptSearchIndex: Sendable {
     /// The first match of `query` in `text` with up to `leadContext` (narrow) characters before it
     /// (cut at a word start when the text has spaces) and the rest of the line after.
     public static func snippet(in text: String, query: String) -> SearchSnippet? {
-        let line = oneLine(text)
-        let q = oneLine(query)
-        guard !q.isEmpty, let r = line.range(of: q, options: compare) else { return nil }
+        snippet(inLine: oneLine(text), query: oneLine(query))
+    }
+
+    /// `snippet(in:query:)` for text and query that have been through `oneLine`. `from` is a place
+    /// known to be at or before the first match; the insensitive search is slow over long text.
+    static func snippet(inLine line: String, query q: String, from: String.Index? = nil) -> SearchSnippet? {
+        guard !q.isEmpty,
+              let r = from.flatMap({ line.range(of: q, options: compare, range: $0..<line.endIndex) })
+                ?? line.range(of: q, options: compare) else { return nil }
         // Wide (CJK) characters count twice, so the match lands at about the same place.
         var start = r.lowerBound
         var width = 0
@@ -172,19 +219,23 @@ public struct TranscriptSearchIndex: Sendable {
         return out
     }
 
-    static func occurrences(of needle: [UInt8], in hay: [UInt8], cap: Int) -> Int {
-        guard !needle.isEmpty, hay.count >= needle.count else { return 0 }
-        return hay.withUnsafeBytes { (h: UnsafeRawBufferPointer) -> Int in
-            needle.withUnsafeBytes { (n: UnsafeRawBufferPointer) -> Int in
-                guard let hb = h.baseAddress, let nb = n.baseAddress else { return 0 }
+    /// How often `needle` occurs in `hay` (up to `cap`), and the offset of the first time.
+    static func occurrences(of needle: [UInt8], in hay: [UInt8], cap: Int) -> (count: Int, first: Int) {
+        guard !needle.isEmpty, hay.count >= needle.count else { return (0, 0) }
+        return hay.withUnsafeBytes { (h: UnsafeRawBufferPointer) -> (count: Int, first: Int) in
+            needle.withUnsafeBytes { (n: UnsafeRawBufferPointer) -> (count: Int, first: Int) in
+                guard let hb = h.baseAddress, let nb = n.baseAddress else { return (0, 0) }
+                var first = 0
                 var count = 0
                 var offset = 0
                 while count < cap, offset <= h.count - n.count,
                       let found = memmem(hb + offset, h.count - offset, nb, n.count) {
+                    let at = hb.distance(to: UnsafeRawPointer(found))
+                    if count == 0 { first = at }
                     count += 1
-                    offset = hb.distance(to: UnsafeRawPointer(found)) + n.count
+                    offset = at + n.count
                 }
-                return count
+                return (count, first)
             }
         }
     }

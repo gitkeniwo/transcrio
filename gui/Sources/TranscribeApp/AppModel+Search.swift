@@ -17,10 +17,18 @@ final class TranscriptSearcher {
     /// The library changed while transcripts were being read: sync again afterwards.
     @ObservationIgnored private var resync: LibraryStore?
     @ObservationIgnored private var cache: (query: String, version: Int, hits: [String: SearchSnippet])?
+    /// The library as last checked for changed transcripts.
+    @ObservationIgnored private var synced: (root: URL, entries: [LibraryEntry])?
+
+    /// The search ended: the next one checks every transcript again.
+    func end() { synced = nil }
 
     /// Reads the transcripts that are new or changed since they were indexed; drops removed ones.
+    /// Does nothing while the library is as last checked, so typing doesn't touch the disk.
     func sync(_ library: LibraryStore) {
+        if let synced, synced.root == library.root, synced.entries == library.entries { return }
         guard !loading else { resync = library; return }
+        synced = (library.root, library.entries)
         var stamps: [String: String] = [:]
         var urls: [String: URL] = [:]
         for entry in library.entries {
@@ -40,10 +48,11 @@ final class TranscriptSearcher {
                 let jobs = batch.map { ($0, stamps[$0] ?? "", urls[$0]!) }
                 let loaded = await Task.detached(priority: .userInitiated) {
                     jobs.map { id, stamp, url in
-                        (id, stamp, (try? Data(contentsOf: url)).flatMap(TranscriptSearchIndex.searchableText(transcriptJSON:)) ?? "")
+                        let text = (try? Data(contentsOf: url)).flatMap(TranscriptSearchIndex.searchableText(transcriptJSON:)) ?? ""
+                        return (id, TranscriptSearchIndex.Doc(stamp: stamp, text: text))
                     }
                 }.value
-                for (id, stamp, text) in loaded { index.set(id, stamp: stamp, text: text) }
+                for (id, doc) in loaded { index.set(id, doc) }
                 pending = max(pending - batch.count, 0)
                 version += 1
             }
@@ -65,6 +74,21 @@ final class TranscriptSearcher {
     }
 }
 
+/// `historyEntries` and what it was computed from.
+struct HistoryCache {
+    struct Key: Equatable {
+        var entries: [LibraryEntry]
+        var sort: HistorySort
+        var query: String
+        var searchingText: Bool
+        var searchVersion: Int
+        var pending: Set<LibraryEntry.ID>
+    }
+
+    var key: Key
+    var shown: [LibraryEntry]
+}
+
 extension AppModel {
     /// The trimmed search text.
     var searchQuery: String { searchText.trimmingCharacters(in: .whitespaces) }
@@ -79,7 +103,7 @@ extension AppModel {
 
     /// Text scope needs the index: read what changed since it was last used.
     func syncSearchIndex() {
-        guard searchingText else { return }
+        guard searchingText else { return searcher.end() }
         searcher.sync(library)
     }
 }
