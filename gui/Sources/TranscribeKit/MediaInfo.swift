@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import UniformTypeIdentifiers
 
 /// Native media facts the CLI doesn't report up front: duration, audio vs. video, and
 /// waveform peaks. Read with AVFoundation off the main actor. No ASR happens here.
@@ -31,11 +32,27 @@ public struct MediaInfo: Sendable, Equatable {
     }
 
     /// Loudness of the first audio track, mono, as `bins` RMS values (see `Waveform`).
-    /// Returns `nil` when the file has no readable audio (callers draw flat bars).
+    /// Returns `nil` when the file has no readable audio (callers draw flat bars), or when the
+    /// calling task is cancelled, which stops the decoding.
     public static func waveform(_ url: URL, bins: Int = 1024) async -> Waveform? {
-        await Task.detached(priority: .utility) {
+        let decode = Task.detached(priority: .utility) {
             (try? await readRMS(url: url, bins: max(bins, 1))).map(Waveform.init(rms:))
-        }.value
+        }
+        return await withTaskCancellationHandler { await decode.value } onCancel: { decode.cancel() }
+    }
+
+    /// Files as given; folders contribute the media files inside them and their subfolders,
+    /// skipping hidden items and the insides of packages. Walks the disk: call it off the main thread.
+    public static func expandMediaFiles(_ url: URL) -> [URL] {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else { return [url] }
+        let walk = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.contentTypeKey],
+                                                  options: [.skipsHiddenFiles, .skipsPackageDescendants])
+        let contents = walk?.compactMap { $0 as? URL } ?? []
+        return contents.filter { u in
+            guard let type = try? u.resourceValues(forKeys: [.contentTypeKey]).contentType else { return false }
+            return type.conforms(to: .audiovisualContent)
+        }.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
     private static func readRMS(url: URL, bins: Int) async throws -> [Float]? {
@@ -70,6 +87,10 @@ public struct MediaInfo: Sendable, Equatable {
         var nextBoundary = perBin
 
         while let buffer = output.copyNextSampleBuffer() {
+            if Task.isCancelled {
+                reader.cancelReading()
+                return nil
+            }
             guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
             let length = CMBlockBufferGetDataLength(block)
             var data = Data(count: length)

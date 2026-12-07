@@ -54,13 +54,21 @@ extension AppModel {
 
     // MARK: History
 
-    /// History rows: sorted, searched, without entries still arriving.
+    /// History rows: sorted, searched, without entries still arriving. Views read this many
+    /// times per update, so the result is kept until something it depends on changes.
     var historyEntries: [LibraryEntry] {
-        let q = searchQuery
-        let shown = library.sorted(by: historySort).filter { !pendingEntries.contains($0.id) }
-        guard searchingText else { return shown.filter { $0.matches(q) } }
-        let hits = searcher.hits(q)
-        return shown.filter { hits[$0.id] != nil }
+        let key = HistoryCache.Key(entries: library.entries, sort: historySort, query: searchQuery, searchingText: searchingText,
+                                   searchVersion: searchingText ? searcher.version : 0, pending: pendingEntries)
+        if let historyCache, historyCache.key == key { return historyCache.shown }
+        var shown = library.sorted(by: key.sort).filter { !key.pending.contains($0.id) }
+        if key.searchingText {
+            let hits = searcher.hits(key.query)
+            shown = shown.filter { hits[$0.id] != nil }
+        } else {
+            shown = shown.filter { $0.matches(key.query) }
+        }
+        historyCache = HistoryCache(key: key, shown: shown)
+        return shown
     }
 
     var historyTotal: Int { library.entries.count - pendingEntries.count }
@@ -68,9 +76,11 @@ extension AppModel {
     var selectedEntries: [LibraryEntry] { historyEntries.filter { historySelection.contains($0.id) } }
     var selectedEntry: LibraryEntry? { historySelection.count == 1 ? historySelection.first.flatMap { library[$0] } : nil }
 
-    func sourceMissing(_ entry: LibraryEntry) -> Bool {
-        entry.sourcePath.isEmpty || !FileManager.default.fileExists(atPath: entry.sourcePath)
-    }
+    /// As last checked (see `SourceMonitor`): views call this while drawing.
+    func sourceMissing(_ entry: LibraryEntry) -> Bool { sources.isMissing(entry.sourcePath) }
+
+    /// Checks again which sources are there.
+    func refreshSources() { sources.check(library.entries.map(\.sourcePath)) }
 
     /// The queue row a Transcribe Again run of this entry is waiting in.
     func againRow(for entry: LibraryEntry.ID) -> FileItem? {
@@ -104,10 +114,12 @@ extension AppModel {
 
     // MARK: Adding
 
+    private nonisolated static let fingerprintLimit = ConcurrencyLimiter(limit: 4)
+
     /// Fingerprints off the main thread, a few at a time.
     nonisolated static func fingerprints(_ files: [URL]) async -> [URL: SourceFingerprint] {
         await withTaskGroup(of: (URL, SourceFingerprint?).self) { group in
-            for f in files { group.addTask { (f, await SourceFingerprint.compute(f)) } }
+            for f in files { group.addTask { (f, await fingerprintLimit.run { await SourceFingerprint.compute(f) } ?? nil) } }
             var out: [URL: SourceFingerprint] = [:]
             for await (url, fp) in group { if let fp { out[url] = fp } }
             return out
@@ -143,6 +155,7 @@ extension AppModel {
                 placed.insert(item.url.path)
             } else {
                 withAnimation(.snappy(duration: 0.2)) { queue.remove([id]) }
+                cancelMedia(for: id)
                 waveforms[id] = nil
             }
         }

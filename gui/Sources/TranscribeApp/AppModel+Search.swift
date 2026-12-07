@@ -74,6 +74,21 @@ final class TranscriptSearcher {
     }
 }
 
+/// `historyEntries` and what it was computed from.
+struct HistoryCache {
+    struct Key: Equatable {
+        var entries: [LibraryEntry]
+        var sort: HistorySort
+        var query: String
+        var searchingText: Bool
+        var searchVersion: Int
+        var pending: Set<LibraryEntry.ID>
+    }
+
+    var key: Key
+    var shown: [LibraryEntry]
+}
+
 extension AppModel {
     /// The trimmed search text.
     var searchQuery: String { searchText.trimmingCharacters(in: .whitespaces) }
