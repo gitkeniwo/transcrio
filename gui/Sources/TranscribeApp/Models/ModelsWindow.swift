@@ -34,7 +34,7 @@ struct ModelsWindow: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 10) {
-                    Text("\(Formatting.size(model.catalog.totalBytesOnDisk)) on disk · \((model.cacheRoot.path as NSString).abbreviatingWithTildeInPath)")
+                    Text("\(Formatting.size(model.catalog.totalBytesOnDisk)) on disk · \((model.modelCache.hub.path as NSString).abbreviatingWithTildeInPath)")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                         .frame(width: 330, alignment: .trailing)
@@ -71,8 +71,8 @@ struct ModelsWindow: View {
     }
 
     private func revealCache() {
-        let hub = model.cacheRoot.appendingPathComponent("hub")
-        let url = FileManager.default.fileExists(atPath: hub.path) ? hub : model.cacheRoot
+        let cache = model.modelCache
+        let url = FileManager.default.fileExists(atPath: cache.hub.path) ? cache.hub : cache.root
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 }
@@ -465,8 +465,9 @@ private struct StatusBand: View {
     }
 
     private func revealModel() {
-        let dir = model.cacheRoot.appendingPathComponent("hub").appendingPathComponent("models--" + info.repo.replacingOccurrences(of: "/", with: "--"))
-        NSWorkspace.shared.activateFileViewerSelecting([FileManager.default.fileExists(atPath: dir.path) ? dir : model.cacheRoot])
+        let cache = model.modelCache
+        let dir = cache.hub.appendingPathComponent("models--" + info.repo.replacingOccurrences(of: "/", with: "--"))
+        NSWorkspace.shared.activateFileViewerSelecting([FileManager.default.fileExists(atPath: dir.path) ? dir : cache.hub])
     }
 }
 

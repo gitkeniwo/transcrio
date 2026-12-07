@@ -832,6 +832,24 @@ def test_cancel_keeps_the_partial_files_of_other_downloads(hf_home, fake_hub_dow
     assert sorted(p.name for p in blobs.glob("*.incomplete")) == ["aaa.11111111.incomplete", "bbb.33333333.incomplete"]
 
 
+@pytest.mark.parametrize("env, root, hub", [
+    ({}, "~/.cache/huggingface", "~/.cache/huggingface/hub"),
+    ({"HF_HOME": "/h"}, "/h", "/h/hub"),
+    ({"HF_HOME": "/h", "HF_HUB_CACHE": "/m"}, "/h", "/m"),
+])  # fmt: skip
+def test_doctor_reports_the_hub_cache_models_load_from(monkeypatch, capsys, env, root, hub):
+    from transcribe import cli
+
+    for var in ("HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    cli.main(["doctor", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["hf_cache"] == str(Path(root).expanduser())
+    assert report["hf_hub_cache"] == str(Path(hub).expanduser()) == str(models.hub_cache())
+
+
 def test_unknown_op_and_garbage_do_not_kill_the_worker(worker):
     worker.lines.put("this is not json")
     worker.send({"op": "frobnicate"})

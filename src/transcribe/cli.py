@@ -424,11 +424,17 @@ def cmd_serve(args: argparse.Namespace) -> int:
 def cmd_doctor(args: argparse.Namespace) -> int:
     import platform
 
+    from . import models
+
     checks = {
         "ffmpeg": shutil.which("ffmpeg"),
         "ffprobe": shutil.which("ffprobe"),
         "apple_silicon": platform.system() == "Darwin" and platform.machine() == "arm64",
-        "hf_cache": os.environ.get("HF_HOME") or str(Path.home() / ".cache" / "huggingface"),
+        "hf_cache": str(Path(os.environ["HF_HOME"]).expanduser())
+        if os.environ.get("HF_HOME")
+        else str(Path.home() / ".cache" / "huggingface"),
+        # Where models really are: HF_HUB_CACHE can put the hub cache outside HF_HOME.
+        "hf_hub_cache": str(models.hub_cache()),
     }
     try:
         import mlx.core as mx

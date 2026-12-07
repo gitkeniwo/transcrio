@@ -299,6 +299,8 @@ public struct DoctorReport: Sendable, Equatable, Decodable {
     public var ffprobe: String?
     public var appleSilicon: Bool
     public var hfCache: String?
+    /// The hub cache the worker loads models from (`HF_HUB_CACHE`, else `hf_cache`/hub).
+    public var hfHubCache: String?
     public var mlxDevice: String?
     public var mlxError: String?
 
@@ -306,17 +308,19 @@ public struct DoctorReport: Sendable, Equatable, Decodable {
         case ok, ffmpeg, ffprobe
         case appleSilicon = "apple_silicon"
         case hfCache = "hf_cache"
+        case hfHubCache = "hf_hub_cache"
         case mlxDevice = "mlx_device"
         case mlxError = "mlx_error"
     }
 
     public init(ok: Bool, ffmpeg: String?, ffprobe: String? = nil, appleSilicon: Bool = true, hfCache: String? = nil,
-                mlxDevice: String? = nil, mlxError: String? = nil) {
+                hfHubCache: String? = nil, mlxDevice: String? = nil, mlxError: String? = nil) {
         self.ok = ok
         self.ffmpeg = ffmpeg
         self.ffprobe = ffprobe
         self.appleSilicon = appleSilicon
         self.hfCache = hfCache
+        self.hfHubCache = hfHubCache
         self.mlxDevice = mlxDevice
         self.mlxError = mlxError
     }
@@ -328,6 +332,7 @@ public struct DoctorReport: Sendable, Equatable, Decodable {
         ffprobe = try? c.decodeIfPresent(String.self, forKey: .ffprobe)
         appleSilicon = (try? c.decode(Bool.self, forKey: .appleSilicon)) ?? false
         hfCache = try? c.decodeIfPresent(String.self, forKey: .hfCache)
+        hfHubCache = try? c.decodeIfPresent(String.self, forKey: .hfHubCache)
         mlxDevice = try? c.decodeIfPresent(String.self, forKey: .mlxDevice)
         mlxError = try? c.decodeIfPresent(String.self, forKey: .mlxError)
     }
