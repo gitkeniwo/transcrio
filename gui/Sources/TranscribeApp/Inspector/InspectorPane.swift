@@ -778,9 +778,15 @@ private struct ProblemCard: View {
                     .textSelection(.enabled).lineLimit(6)
             }
             HStack(spacing: 8) {
-                Button("Retry") { model.retry(item.id) }
-                    .buttonStyle(FlatButtonStyle(prominent: true))
-                Button("Run Next") { model.runNext([item.id]) }.buttonStyle(FlatButtonStyle())
+                if model.unsavedResults[item.id] != nil {
+                    Button("Retry Save") { model.retrySave(item.id) }
+                        .buttonStyle(FlatButtonStyle(prominent: true))
+                    Button("Show in Finder") { model.revealUnsaved(item.id) }.buttonStyle(FlatButtonStyle())
+                } else {
+                    Button("Retry") { model.retry(item.id) }
+                        .buttonStyle(FlatButtonStyle(prominent: true))
+                    Button("Run Next") { model.runNext([item.id]) }.buttonStyle(FlatButtonStyle())
+                }
             }
         }
         .padding(14)

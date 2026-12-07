@@ -40,7 +40,7 @@ struct LibrarySettings: View {
                     Button("Show in Finder") { model.revealLibrary() }
                 }
                 if !model.canChangeLibrary && model.libraryMove == nil {
-                    Text("You can change the location when nothing is transcribing or waiting.")
+                    Text("You can change the location when nothing is transcribing, waiting or aligning.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 if let message = model.libraryUnavailable {

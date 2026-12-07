@@ -181,6 +181,8 @@ public struct LibraryStore: Sendable {
     public static let stagingName = ".staging"
     public static let transcriptName = "transcript.json"
     public static let overviewName = "overview.json"
+    /// In a staging folder: a finished transcript the library couldn't take in.
+    public static let unsavedMarker = ".unsaved"
 
     /// `~/Transcrio Library` (D1).
     public static var defaultRoot: URL {
@@ -202,14 +204,21 @@ public struct LibraryStore: Sendable {
         self.root = root.standardizedFileURL
         self.trash = trash
         let url = self.root.appendingPathComponent(Self.indexName)
-        if let data = try? Data(contentsOf: url) {
-            guard let index = try? LibraryIndex.decoder.decode(LibraryIndex.self, from: data) else {
-                throw LibraryError.unreadableIndex(url.path)
-            }
-            entries = index.entries
-        } else {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
             entries = []
+            return
+        } catch {
+            // Permissions, I/O, a file not downloaded from iCloud: an empty library here would
+            // replace the index on the next save.
+            throw LibraryError.unreadableIndex(url.path)
         }
+        guard let index = try? LibraryIndex.decoder.decode(LibraryIndex.self, from: data) else {
+            throw LibraryError.unreadableIndex(url.path)
+        }
+        entries = index.entries
     }
 
     public var indexURL: URL { root.appendingPathComponent(Self.indexName) }
@@ -272,9 +281,30 @@ public struct LibraryStore: Sendable {
         return url
     }
 
-    /// Removes what jobs left behind (launch; nothing can be running then).
+    /// Removes what jobs left behind (launch; nothing can be running then). Folders marked
+    /// with `keepUnsaved` hold finished transcripts that couldn't be saved and stay.
     public func cleanStaging() {
-        try? FileManager.default.removeItem(at: stagingRoot)
+        let fm = FileManager.default
+        let kept = Set(unsavedStaging().map(\.lastPathComponent))
+        guard let children = try? fm.contentsOfDirectory(at: stagingRoot, includingPropertiesForKeys: nil) else { return }
+        for u in children where !kept.contains(u.lastPathComponent) { try? fm.removeItem(at: u) }
+        if kept.isEmpty { try? fm.removeItem(at: stagingRoot) }
+    }
+
+    /// Marks a finished job's staging folder whose commit failed, so `cleanStaging` keeps it
+    /// until a later commit takes it in.
+    public static func keepUnsaved(_ staging: URL) {
+        try? Data().write(to: staging.appendingPathComponent(unsavedMarker))
+    }
+
+    /// Staging folders marked by `keepUnsaved`.
+    public func unsavedStaging() -> [URL] {
+        let fm = FileManager.default
+        let children = (try? fm.contentsOfDirectory(at: stagingRoot, includingPropertiesForKeys: nil)) ?? []
+        // Spelled from `stagingRoot`, as `makeStaging` spells them (the listing may resolve symlinks).
+        return children.filter { fm.fileExists(atPath: $0.appendingPathComponent(Self.unsavedMarker).path) }
+            .map { stagingRoot.appendingPathComponent($0.lastPathComponent, isDirectory: true) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
     /// What a finished job hands to `commit`.
@@ -316,6 +346,8 @@ public struct LibraryStore: Sendable {
     @discardableResult
     public mutating func commit(_ c: Commit) throws -> LibraryEntry {
         let fm = FileManager.default
+        // A retried save: the marker mustn't move into the entry folder.
+        try? fm.removeItem(at: c.staging.appendingPathComponent(Self.unsavedMarker))
         let transcript = c.staging.appendingPathComponent(Self.transcriptName)
         if !fm.fileExists(atPath: transcript.path), let written = c.result.transcript, fm.fileExists(atPath: written) {
             try fm.copyItem(at: URL(fileURLWithPath: written), to: transcript)

@@ -72,6 +72,19 @@ struct BannerView: View {
                         .disabled(model.cliInstall.isRunning)
                 }
             }
+        case .library(let title, let message, let reveal):
+            BannerCard(tone: .yellow, systemImage: "exclamationmark.triangle.fill", title: title, message: message) {
+                Button("Library Settings…") {
+                    model.settingsTab = "library"
+                    openSettings()
+                }
+                .buttonStyle(FlatButtonStyle(prominent: true))
+                if let reveal {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([reveal]) }
+                        .buttonStyle(FlatButtonStyle())
+                }
+                Button("Dismiss") { model.banner = nil }.buttonStyle(FlatButtonStyle())
+            }
         case .message(let text):
             BannerCard(tone: .red, systemImage: "xmark.octagon.fill", title: "Transcription couldn’t run", message: text) {
                 Button("Dismiss") { model.banner = nil }.buttonStyle(FlatButtonStyle())

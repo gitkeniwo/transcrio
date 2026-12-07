@@ -89,10 +89,18 @@ struct ProblemView: View {
             VStack(spacing: 12) {
                 WaveformOverviewStatic(waveform: model.waveforms[item.id], duration: item.duration)
                 if let error = item.error {
-                    BannerCard(tone: .red, systemImage: "xmark", title: "This file failed", message: error) {
-                        Button("Retry") { model.retry(item.id) }
-                            .buttonStyle(FlatButtonStyle(prominent: true))
-                        Button("Show in Finder") { model.reveal([item.path]) }.buttonStyle(FlatButtonStyle())
+                    if model.unsavedResults[item.id] != nil {
+                        BannerCard(tone: .red, systemImage: "xmark", title: "Transcribed, but not saved", message: error) {
+                            Button("Retry Save") { model.retrySave(item.id) }
+                                .buttonStyle(FlatButtonStyle(prominent: true))
+                            Button("Show Transcript in Finder") { model.revealUnsaved(item.id) }.buttonStyle(FlatButtonStyle())
+                        }
+                    } else {
+                        BannerCard(tone: .red, systemImage: "xmark", title: "This file failed", message: error) {
+                            Button("Retry") { model.retry(item.id) }
+                                .buttonStyle(FlatButtonStyle(prominent: true))
+                            Button("Show in Finder") { model.reveal([item.path]) }.buttonStyle(FlatButtonStyle())
+                        }
                     }
                 } else {
                     BannerCard(tone: .gray, systemImage: "stop.fill", title: "Stopped at \(Formatting.clock(stoppedAt))",

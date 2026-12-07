@@ -81,6 +81,14 @@ struct ServeProtocolTests {
             == .progress(id: nil, ProgressInfo(stage: .load, progress: 1)))
     }
 
+    @Test func malformedFileDoneStillEndsTheJob() {
+        // Every field the wrong type: the job ends (with an empty result) instead of hanging.
+        let event = ServeEvent.decode(#"{"event":"file_done","id":"j1","outputs":[1],"segments":"x","elapsed":"slow","notices":7}"#)
+        #expect(event == .fileDone(id: "j1", FileResult()))
+        #expect(event?.isTerminal == true)
+        #expect(ServeEvent.decode(#"{"event":"file_done","outputs":{}}"#) == .unknown(event: "file_done"))
+    }
+
     @Test func jobIDsAndTerminalEvents() {
         #expect(ServeEvent.fileDone(id: "a", FileResult()).isTerminal)
         #expect(ServeEvent.fileStopped(id: "a", stoppedAt: 0).isTerminal)

@@ -15,6 +15,13 @@ struct LibraryMoveState: Equatable {
     var cancelled = false
 }
 
+/// A finished file the library couldn't take in: its staging folder (marked so launch cleanup
+/// keeps it) and the result, for Retry Save.
+struct UnsavedResult: Equatable {
+    var staging: URL
+    var result: FileResult
+}
+
 /// What the Change… sheet chose.
 enum LibraryLocationChoice {
     case move, empty, switchTo
@@ -196,12 +203,42 @@ extension AppModel {
     }
 
     /// file_done: the staging folder becomes the entry (or replaces its transcript), then the
-    /// row moves to History.
+    /// row moves to History. If the library can't take it, the staging folder is kept and the
+    /// row fails with Retry Save.
     func commitToLibrary(_ id: FileItem.ID, result: FileResult) {
         guard let item = queue[id], let job = item.jobID, let staging = stagingFolders.removeValue(forKey: job) else { return }
-        guard libraryUnavailable == nil else {
-            try? FileManager.default.removeItem(at: staging)
-            queue.update(id) { $0.state = .failed("Not saved: \(self.libraryUnavailable ?? "the library can’t be read.")") }
+        // A rerun of a row whose earlier result wasn't saved: this result supersedes it.
+        if let old = unsavedResults.removeValue(forKey: id), old.staging != staging {
+            try? FileManager.default.removeItem(at: old.staging)
+        }
+        save(id, item: item, staging: staging, result: result)
+    }
+
+    /// Retry Save: commits a kept result again (after the library was fixed or changed).
+    func retrySave(_ id: FileItem.ID) {
+        guard let item = queue[id], let kept = unsavedResults.removeValue(forKey: id) else { return }
+        guard FileManager.default.fileExists(atPath: kept.staging.path) else {
+            queue.update(id) { $0.state = .failed("The unsaved transcript is gone from \(kept.staging.path). Retry transcribes the file again.") }
+            return
+        }
+        queue.update(id) { $0.state = .done(kept.result) }
+        save(id, item: item, staging: kept.staging, result: kept.result)
+    }
+
+    func revealUnsaved(_ id: FileItem.ID) {
+        guard let kept = unsavedResults[id] else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([kept.staging])
+    }
+
+    private func keepUnsaved(_ id: FileItem.ID, staging: URL, result: FileResult, reason: String) {
+        LibraryStore.keepUnsaved(staging)
+        unsavedResults[id] = UnsavedResult(staging: staging, result: result)
+        queue.update(id) { $0.state = .failed("Not saved to the library: \(reason) The transcript is kept; Retry Save tries again.") }
+    }
+
+    private func save(_ id: FileItem.ID, item: FileItem, staging: URL, result: FileResult) {
+        if let reason = libraryUnavailable {
+            keepUnsaved(id, staging: staging, result: result, reason: reason)
             return
         }
         let overview = waveforms[id].map(LibraryOverview.bins(from:))
@@ -213,8 +250,7 @@ extension AppModel {
                                              options: EntryOptions(item.ranWith ?? item.options), result: result,
                                              overview: overview, replacing: replacing, timestamps: exportTimestamps))
         } catch {
-            try? FileManager.default.removeItem(at: staging)
-            queue.update(id) { $0.state = .failed("Couldn’t save to the library: \(error.localizedDescription)") }
+            keepUnsaved(id, staging: staging, result: result, reason: error.localizedDescription)
             return
         }
         let replaced = replacing != nil
@@ -324,14 +360,16 @@ extension AppModel {
 
     // MARK: Settings → Library → Change…
 
-    /// Nothing running or waiting: the location can change.
-    var canChangeLibrary: Bool { !isRunning && !hasWaiting && libraryMove == nil }
+    /// Nothing running, waiting or aligning: the location can change. (An Align Subtitles
+    /// result commits into the library it started in.)
+    var canChangeLibrary: Bool { !isRunning && !hasWaiting && aligning.isEmpty && libraryMove == nil }
 
     /// Start empty / switch: just point at the folder.
     func useLibrary(at folder: URL) {
         do {
             let store = try LibraryStore(root: folder)
             setLibrary(store)
+            pump()
         } catch {
             banner = .message((error as? LocalizedError)?.errorDescription ?? "\(error)")
         }
@@ -339,6 +377,7 @@ extension AppModel {
 
     private func setLibrary(_ store: LibraryStore) {
         library = store
+        if libraryUnavailable != nil, case .library = banner { banner = nil }
         libraryUnavailable = nil
         historySelection = []
         pendingEntries = []
@@ -350,13 +389,13 @@ extension AppModel {
 
     /// Move: copies on a background thread with the progress sheet up. Returns an error message.
     func moveLibrary(to folder: URL) async -> String? {
-        guard canChangeLibrary else { return "Can’t change the location while a file is transcribing." }
+        guard canChangeLibrary else { return "Can’t change the location while a file is transcribing or subtitles are aligning." }
         let source = library
         libraryMove = LibraryMoveState(destination: folder, progress: .init(entriesDone: 0, entriesTotal: source.entries.count,
                                                                               bytesDone: 0, bytesTotal: 0))
         let flag = CancelFlag()
         moveCancel = flag
-        defer { libraryMove = nil; moveCancel = nil; pump() }
+        defer { libraryMove = nil; moveCancel = nil; pump(); quitIfWaitingForMove() }
         let result: Result<LibraryStore, Error> = await Task.detached(priority: .userInitiated) {
             Result {
                 try source.move(to: folder) { p in
