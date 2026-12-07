@@ -111,6 +111,57 @@ final class Scratch: @unchecked Sendable {
         #expect(throws: LibraryError.self) { try s.store() }
     }
 
+    @Test func indexThatCantBeReadThrowsAndIsLeftAlone() throws {
+        let s = try Scratch()
+        var store = try s.store()
+        let source = try s.file("talk.m4a")
+        let (staging, result) = try s.job(store, source: source)
+        try store.commit(.init(staging: staging, source: source, kind: .audio, fingerprint: nil,
+                               options: EntryOptions(model: "0.6b"), result: result))
+        let index = store.indexURL
+        let before = try Data(contentsOf: index)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: index.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: index.path) }
+        // Root can read anything: nothing to test there.
+        guard (try? Data(contentsOf: index)) == nil else { return }
+        #expect(throws: LibraryError.unreadableIndex(index.path)) { try s.store() }
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: index.path)
+        #expect(try Data(contentsOf: index) == before)
+        #expect(try s.store().entries.count == 1)
+    }
+
+    @Test func failedCommitKeepsTheStagingFolderForALaterSave() throws {
+        let s = try Scratch()
+        var store = try s.store()
+        try store.save()
+        let source = try s.file("lecture.wav")
+        let (staging, result) = try s.job(store, source: source)
+        let commit = LibraryStore.Commit(staging: staging, source: source, kind: .audio, fingerprint: nil,
+                                         options: EntryOptions(model: "0.6b"), result: result)
+        // A library folder that can't be written: the entry folder can't be made.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: s.root.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: s.root.path) }
+        if FileManager.default.isWritableFile(atPath: s.root.path) { return }
+        #expect(throws: (any Error).self) { try store.commit(commit) }
+        #expect(store.entries.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: staging.appendingPathComponent("transcript.json").path))
+
+        // Kept across a launch's cleanup, and saved once the folder is writable again.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: s.root.path)
+        LibraryStore.keepUnsaved(staging)
+        let leftover = try store.makeStaging()
+        store.cleanStaging()
+        #expect(store.unsavedStaging() == [staging])
+        #expect(!FileManager.default.fileExists(atPath: leftover.path))
+        let entry = try store.commit(commit)
+        let folder = store.folderURL(entry)
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("transcript.json").path))
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent(LibraryStore.unsavedMarker).path))
+        #expect(store.unsavedStaging().isEmpty)
+        store.cleanStaging()
+        #expect(!FileManager.default.fileExists(atPath: store.stagingRoot.path))
+    }
+
     @Test func commitMovesStagingIntoAnEntryFolderAndPersists() throws {
         let s = try Scratch()
         var store = try s.store()

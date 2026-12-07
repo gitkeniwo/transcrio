@@ -16,6 +16,8 @@ final class AppModel {
         /// The installed CLI's version differs from the app's (non-blocking).
         case cliOutdated(installed: String, expected: String)
         case message(String)
+        /// The library can't take files in: why, and a folder to show in Finder.
+        case library(title: String, message: String, reveal: URL?)
     }
 
     /// `uv tool install` of the CLI, run from the not-found / outdated banners.
@@ -93,6 +95,10 @@ final class AppModel {
     var libraryMove: LibraryMoveState?
     /// Job id → its staging folder.
     var stagingFolders: [String: URL] = [:]
+    /// Finished rows whose transcript couldn't be saved to the library (kept in staging).
+    var unsavedResults: [FileItem.ID: UnsavedResult] = [:]
+    /// Quit was confirmed during a library move: quit once the move has stopped.
+    @ObservationIgnored var quitAfterMove = false
     @ObservationIgnored var historyAnchorStorage: LibraryEntry.ID?
     @ObservationIgnored var moveCancel: CancelFlag?
 
@@ -208,10 +214,18 @@ final class AppModel {
         do {
             library = try LibraryStore(root: root)
             library.cleanStaging()
+            let unsaved = library.unsavedStaging()
+            if !unsaved.isEmpty {
+                let what = unsaved.count == 1 ? "1 finished transcript" : "\(unsaved.count) finished transcripts"
+                banner = .library(title: "Unsaved transcripts",
+                                  message: "\(what) from an earlier session couldn’t be saved to the library. "
+                                      + "\(unsaved.count == 1 ? "It is" : "They are") kept in the library’s .staging folder.",
+                                  reveal: unsaved[0])
+            }
         } catch {
             library = Self.emptyStore(root)
             libraryUnavailable = (error as? LocalizedError)?.errorDescription ?? "\(error)"
-            banner = .message("\(libraryUnavailable!) Finished files aren’t saved until it is fixed or another location is chosen in Settings → Library.")
+            showLibraryUnavailable()
         }
     }
 
@@ -271,6 +285,7 @@ final class AppModel {
             }
         }
         if items.isEmpty { return "Ready" }
+        if libraryUnavailable != nil, hasWaiting { return "Library unreadable" }
         let ready = readyIDs.count
         if ready > 0 { return ready == 1 ? "1 file ready" : "\(ready) files ready" }
         let done = queue.doneCount
@@ -421,6 +436,7 @@ final class AppModel {
     func start(_ ids: [FileItem.ID]) {
         guard !ids.isEmpty else { return }
         queue.queue(ids)
+        if libraryUnavailable != nil, banner == nil { showLibraryUnavailable() }
         pump()
     }
 
@@ -483,13 +499,16 @@ final class AppModel {
 
     /// Sends the next job when the worker is free.
     func pump() {
-        // An Align Subtitles run has the worker: the next file waits for it.
-        guard queue.currentID == nil, !queue.upNext.isEmpty, !pumping, libraryMove == nil, aligning.isEmpty else { return }
+        // An Align Subtitles run has the worker: the next file waits for it. With no usable
+        // library a finished transcript would have nowhere to go: files wait in Up next.
+        guard queue.currentID == nil, !queue.upNext.isEmpty, !pumping, libraryMove == nil, aligning.isEmpty,
+              libraryUnavailable == nil else { return }
         pumping = true
         Task {
             defer { pumping = false }
             guard let worker = await ensureWorker() else { return }  // the banner says why; files stay queued
-            guard queue.currentID == nil, libraryMove == nil, aligning.isEmpty, let next = queue.startNext() else { return }
+            guard queue.currentID == nil, libraryMove == nil, aligning.isEmpty, libraryUnavailable == nil,
+                  let next = queue.startNext() else { return }
             followSelection(to: next.id)
             HangProbe.shared?.markStart()
             guard let job = libraryJob(next.job) else {
@@ -874,20 +893,52 @@ final class AppModel {
     /// shuts the worker down and quits once it has exited. (Returning `.terminateLater` would
     /// park the main run loop in a modal mode that never services the work that finishes it.)
     func shouldTerminate() -> NSApplication.TerminateReply {
-        if allowTerminate || (worker == nil && workerLaunch == nil) { return .terminateNow }
-        if isRunning {
+        if allowTerminate { return .terminateNow }
+        // A library move doesn't use the worker, so it is checked first.
+        if !quitInterrupts.isEmpty {
             showQuitConfirmation = true
             return .terminateCancel
         }
+        if worker == nil && workerLaunch == nil { return .terminateNow }
         shutdownAndQuit()
         return .terminateCancel
+    }
+
+    /// What quitting now would stop.
+    var quitInterrupts: QuitInterrupts {
+        QuitInterrupts(transcribing: isRunning, waiting: queue.upNext.count, downloads: catalog.downloads.count,
+                       aligning: aligning.count, movingLibrary: libraryMove != nil)
     }
 
     func confirmQuit(_ quit: Bool) {
         showQuitConfirmation = false
         guard quit else { return }
         queue.unqueueAll()
+        if libraryMove != nil {
+            // Quitting mid-copy would leave a partial copy behind, and quitting while the old
+            // folders are deleted would leave Settings pointing at a half-empty library. The
+            // move is cancelled (it rolls back between entries) and the app quits once
+            // `moveLibrary` has returned.
+            quitAfterMove = true
+            cancelLibraryMove()
+            return
+        }
         shutdownAndQuit()
+    }
+
+    /// `moveLibrary` returned: finish a quit that waited for it.
+    func quitIfWaitingForMove() {
+        guard quitAfterMove else { return }
+        quitAfterMove = false
+        shutdownAndQuit()
+    }
+
+    func showLibraryUnavailable() {
+        guard let reason = libraryUnavailable else { return }
+        banner = .library(title: "The library can’t be read",
+                          message: "\(reason) Nothing is written to it, and files wait in Up next until it is readable "
+                              + "again (relaunch) or another location is chosen in Settings → Library.",
+                          reveal: Self.libraryRoot.appendingPathComponent(LibraryStore.indexName))
     }
 
     private func shutdownAndQuit() {

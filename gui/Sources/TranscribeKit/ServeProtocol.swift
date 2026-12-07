@@ -313,8 +313,11 @@ public enum ServeEvent: Sendable, Equatable {
                 segment: TranscriptSegment(start: start, end: num("end") ?? start, text: str("text") ?? ""),
                 language: str("language")))
         case "file_done":
-            guard let id, let r = try? JSONDecoder().decode(FileResult.self, from: data) else {
-                return .unknown(event: event)
+            guard let id else { return .unknown(event: event) }
+            // The job is over either way: a result the app can't read fails the file instead of
+            // leaving it running.
+            guard let r = try? JSONDecoder().decode(FileResult.self, from: data) else {
+                return .fileError(id: id, error: "The worker’s result for this file couldn’t be read.")
             }
             return .fileDone(id: id, r)
         case "file_error":
