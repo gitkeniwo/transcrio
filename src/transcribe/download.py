@@ -25,11 +25,15 @@ def ensure_model(
     emit: ProgressCallback,
     should_cancel: CancelCheck | None = None,
     allow_patterns: list[str] = MODEL_PATTERNS,
+    needs: tuple[str, ...] = (),
 ) -> bool:
     """Download what is missing of `repo_id`, emitting progress. Returns True if anything downloaded.
 
     Progress covers the whole model: `total_bytes` is its full size and `downloaded_bytes` starts
     at what is already cached, so a resumed download picks up where the last one stopped.
+
+    A model already complete in the cache (config, all weights, and the files in `needs`) is not
+    checked against the Hub at all, so loading a downloaded model never touches the network.
 
     Best effort: when offline or the repo can't be listed, it returns False and lets the engine's
     own loader handle (or report) the problem. When `should_cancel()` turns true mid-download the
@@ -38,7 +42,9 @@ def ensure_model(
     huggingface_hub writes it to a per-process `<etag>.<id>.incomplete` name that no later
     download reuses.
     """
-    if Path(repo_id).exists():
+    from .models import local_snapshot
+
+    if Path(repo_id).exists() or local_snapshot(repo_id, needs) is not None:
         return False
     from huggingface_hub import snapshot_download
 
@@ -54,26 +60,59 @@ def ensure_model(
     counter.cached = counter.total - missing
 
     counter.emit(force=True)
+    before = _incomplete_names(repo_id)
     try:
         _run_child(repo_id, allow_patterns, counter, should_cancel)
     except Cancelled:
-        _drop_incomplete(repo_id)
+        _drop_incomplete(repo_id, before)
         raise
     counter.done()
     return True
 
 
-def _drop_incomplete(repo_id: str) -> None:
-    """Delete the `.incomplete` files a killed transfer leaves in the repo's blobs/.
-
-    They can never be resumed (the name is unique to the killed process), so they would only
-    waste disk and make `bytes_on_disk` count bytes no download will use.
-    """
+def _incomplete_names(repo_id: str) -> set[str]:
     from .models import repo_dir
 
     blobs = repo_dir(repo_id) / "blobs"
+    return {p.name for p in blobs.glob("*.incomplete")} if blobs.is_dir() else set()
+
+
+def _drop_incomplete(repo_id: str, before: set[str]) -> None:
+    """Delete the `.incomplete` files a killed transfer left in the repo's blobs/.
+
+    They can never be resumed (the name is unique to the killed process), so they would only
+    waste disk and make `bytes_on_disk` count bytes no download will use.
+
+    Another download of the same repo (a job and the download op, or another process) may be
+    writing its own `<etag>.<id>.incomplete` next to them, so a file is only deleted if it
+    appeared after this transfer started (`before` lists the ones already there) and nobody holds
+    the lock huggingface_hub takes on `<etag>` for the whole time it writes that blob. The killed
+    child's lock died with it; a file whose lock is held belongs to a live download and stays.
+    """
+    from .models import hub_cache, repo_dir
+
+    root = repo_dir(repo_id)
+    blobs = root / "blobs"
+    locks = hub_cache() / ".locks" / root.name
     for path in blobs.glob("*.incomplete") if blobs.is_dir() else ():
-        path.unlink(missing_ok=True)
+        if path.name in before:
+            continue
+        etag = path.name.split(".")[0]
+        try:
+            with _try_lock(locks / f"{etag}.lock"):
+                path.unlink(missing_ok=True)
+        except TimeoutError:  # filelock.Timeout is a TimeoutError: a live download holds it
+            continue
+        except OSError:
+            continue
+
+
+def _try_lock(path: Path) -> Any:
+    """The blob's download lock, taken without waiting; raises TimeoutError if someone holds it."""
+    from filelock import FileLock
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return FileLock(str(path), timeout=0)
 
 
 def _run_child(repo_id: str, patterns: list[str], counter: "_ByteCounter", should_cancel: CancelCheck | None) -> None:

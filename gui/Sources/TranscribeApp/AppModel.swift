@@ -717,7 +717,7 @@ final class AppModel {
         return item.model.rawValue == id || (id == "aligner" && item.wantsCues)
     }
 
-    var cacheRoot: URL { ModelCache(doctorHFCache: doctor?.hfCache).root }
+    var modelCache: ModelCache { ModelCache(doctorHFCache: doctor?.hfCache, doctorHubCache: doctor?.hfHubCache) }
 
     // MARK: Worker
 
@@ -1083,8 +1083,7 @@ final class AppModel {
     }
 
     func refreshCacheStatus() {
-        let cache = ModelCache(doctorHFCache: doctor?.hfCache)
-        cacheStatus = cache.status()
+        cacheStatus = modelCache.status()
     }
 
     func copyFFmpegCommand() {

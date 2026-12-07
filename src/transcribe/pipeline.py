@@ -109,9 +109,11 @@ def align_transcript(
 ) -> Transcript:
     """Re-time the subtitle cues of an existing `transcript` with the forced aligner, in place.
 
-    Each segment (one per transcribed chunk) is aligned against its clip of `audio`, as the
-    transcription pass would have done, so the text is kept and only cues, words and cue timing
-    change. Old timing notices ("timing_estimated", "alignment_failed") are replaced by whatever
+    Each segment (one per transcribed chunk) is aligned against its clip of `audio` in the
+    language it was transcribed in, as the transcription pass did, so the text is kept and only
+    cues, words and cue timing change. Transcripts saved without per-segment languages use the
+    file's language throughout. A segment in a language without a forced aligner gets estimated
+    cues, as it would have in the first pass. Old timing notices ("timing_estimated", "alignment_failed") are replaced by whatever
     this pass reports. Progress goes out as `stage="align"`; raises `Cancelled` between segments.
     """
     emit: ProgressCallback = on_progress or (lambda _e: None)
@@ -126,10 +128,11 @@ def align_transcript(
             raise Cancelled(0.0)
         emit({"event": "progress", "stage": "align", "progress": n / len(live), "chunk": n + 1,
               "total_chunks": len(live)})  # fmt: skip
+        lang = seg.language or transcript.language
         chunk = ChunkResult(index=n, start=seg.start, end=seg.end, text=seg.text,
-                            language=transcript.language, raw_language=transcript.language)  # fmt: skip
+                            language=lang, raw_language=lang)  # fmt: skip
         clip = audio[int(seg.start * SAMPLE_RATE) : int(seg.end * SAMPLE_RATE)]
-        parts.append(backend.align_chunk(clip, chunk, transcript.language, request, emit, should_cancel))
+        parts.append(backend.align_chunk(clip, chunk, lang, request, emit, should_cancel))
     stale = {"timing_estimated", "alignment_failed"}
     dropped = {n.message for n in transcript.notices if n.code in stale}
     transcript.notices = [n for n in transcript.notices if n.code not in stale]
@@ -152,7 +155,8 @@ def align_saved(
 
     `output` defaults to `transcript_path` (replaced atomically). Keys the transcript carries
     beyond the data model (such as "source") are kept. Raises ValueError when the transcript is
-    invalid, its language has no forced aligner, or the source's length doesn't match it.
+    invalid, none of its segments is in a language with a forced aligner, or the source's length
+    doesn't match it.
     """
     from .audio import load_audio
     from .exporters import load_transcript, write_text
@@ -160,8 +164,9 @@ def align_saved(
     emit: ProgressCallback = on_progress or (lambda _e: None)
     transcript, raw = load_transcript(transcript_path)
     aligned_languages = backend.info.aligned_languages
-    if aligned_languages and transcript.language not in aligned_languages:
-        raise ValueError(f"no forced aligner for {transcript.language}")
+    languages = {s.language or transcript.language for s in transcript.segments if s.text.strip()}
+    if aligned_languages and languages and not languages & aligned_languages:
+        raise ValueError(f"no forced aligner for {', '.join(sorted(languages))}")
     emit({"event": "progress", "stage": "decode", "progress": 0.0})
     audio = load_audio(source, should_cancel)
     seconds = len(audio) / SAMPLE_RATE

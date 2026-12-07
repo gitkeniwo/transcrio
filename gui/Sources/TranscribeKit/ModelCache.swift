@@ -32,18 +32,28 @@ public enum CachedModel: String, Sendable, CaseIterable, Hashable {
 /// `<root>/hub/<models--…>/snapshots/*/` contains a `.safetensors` file.
 public struct ModelCache: Sendable {
     public var root: URL
+    /// The hub cache holding the `models--…` folders: `<root>/hub` unless `HF_HUB_CACHE` moves it.
+    public var hub: URL
 
-    public init(root: URL) { self.root = root }
+    public init(root: URL, hub: URL? = nil) {
+        self.root = root
+        self.hub = hub ?? root.appendingPathComponent("hub", isDirectory: true)
+    }
 
     /// Cache root: `hf_cache` from `doctor --json`, else `$HF_HOME`, else `~/.cache/huggingface`.
-    public init(doctorHFCache: String?, environment: [String: String] = ProcessInfo.processInfo.environment,
+    /// Hub: `hf_hub_cache` from `doctor --json`, else `$HF_HUB_CACHE`, else `<root>/hub`.
+    public init(doctorHFCache: String?, doctorHubCache: String? = nil,
+                environment: [String: String] = ProcessInfo.processInfo.environment,
                 homeDirectory: String = NSHomeDirectory()) {
         let path = doctorHFCache?.nilIfEmpty ?? environment["HF_HOME"]?.nilIfEmpty ?? "\(homeDirectory)/.cache/huggingface"
-        root = URL(fileURLWithPath: path, isDirectory: true)
+        let hub = doctorHubCache?.nilIfEmpty ?? environment["HF_HUB_CACHE"]?.nilIfEmpty
+            ?? environment["HUGGINGFACE_HUB_CACHE"]?.nilIfEmpty
+        self.init(root: URL(fileURLWithPath: path, isDirectory: true),
+                  hub: hub.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) })
     }
 
     public func directory(for model: CachedModel) -> URL {
-        root.appendingPathComponent("hub", isDirectory: true).appendingPathComponent(model.cacheDirectoryName, isDirectory: true)
+        hub.appendingPathComponent(model.cacheDirectoryName, isDirectory: true)
     }
 
     public func isCached(_ model: CachedModel) -> Bool {

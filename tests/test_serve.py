@@ -347,6 +347,64 @@ def test_cancelled_download_in_a_job_also_sends_model_error(worker, audio):
     assert worker.names().count("model_error") == 1
 
 
+def test_cancel_download_stops_a_download_a_job_started(worker, audio, tmp_path):
+    FakeBackend.download_on_load = True
+    FakeBackend.download_gate = threading.Event()
+    worker.send(job("j1", audio, model="Qwen/Qwen3-ASR-0.6B"))
+    worker.wait_event("progress", "j1", stage="download", progress=0.5)
+    worker.send({"op": "remove_model", "model": "0.6b"})
+    assert worker.wait_event("model_error", model="0.6b")["error"] == "is downloading"
+    worker.send({"op": "cancel_download", "model": "0.6b"})
+    time.sleep(0.2)
+    FakeBackend.download_gate.set()
+    err = worker.wait_event("file_error", "j1")
+    assert "download of Qwen3-ASR 0.6B was cancelled" in err["error"]
+    assert worker.wait_event("model_error", cancelled=True) == {
+        "event": "model_error", "model": "0.6b", "error": "cancelled", "cancelled": True,
+    }  # fmt: skip
+    assert "not downloading" not in [e.get("error") for e in worker.events()]
+    assert "file_stopped" not in worker.names("j1") and "file_done" not in worker.names("j1")
+    # The worker carries on: the next job runs normally.
+    FakeBackend.download_gate = None
+    worker.send(job("j2", audio, model="a", output_dir=str(tmp_path)))
+    worker.wait_event("file_done", "j2")
+
+
+def test_cancel_download_of_another_model_leaves_the_job_alone(worker, audio, tmp_path):
+    FakeBackend.download_on_load = True
+    FakeBackend.download_gate = threading.Event()
+    worker.send(job("j1", audio, model="Qwen/Qwen3-ASR-0.6B", output_dir=str(tmp_path)))
+    worker.wait_event("progress", "j1", stage="download", progress=0.5)
+    worker.send({"op": "cancel_download", "model": "1.7b"})
+    assert worker.wait_event("model_error", model="1.7b")["error"] == "not downloading"
+    FakeBackend.download_gate.set()
+    worker.wait_event("file_done", "j1")
+
+
+def test_cancel_download_stops_an_align_that_downloads_the_aligner(worker, audio, tmp_path, monkeypatch):
+    gate = threading.Event()
+
+    def align_chunk(self, audio, chunk, language, request, emit, should_cancel=None):
+        for p in (0.0, 0.5):
+            emit({"event": "progress", "stage": "download", "progress": p, "model": "Qwen/Qwen3-ForcedAligner-0.6B",
+                  "model_id": "aligner", "downloaded_bytes": int(p * 10), "total_bytes": 10})  # fmt: skip
+        gate.wait(5)
+        if should_cancel and should_cancel():
+            raise Cancelled()
+        raise AssertionError("the download should have been cancelled")
+
+    monkeypatch.setattr(FakeBackend, "align_chunk", align_chunk)
+    src = saved_transcript(tmp_path)
+    worker.send({"op": "align", "id": "a1", "transcript": str(src), "source": str(audio)})
+    worker.wait_event("progress", "a1", stage="download", progress=0.5)
+    worker.send({"op": "cancel_download", "model": "aligner"})
+    time.sleep(0.2)
+    gate.set()
+    err = worker.wait_event("align_error", "a1")
+    assert err["cancelled"] is False and "download of Qwen3 Forced Aligner was cancelled" in err["message"]
+    assert worker.wait_event("model_error", model="aligner")["cancelled"] is True
+
+
 def test_download_events_during_a_job_carry_its_id(worker, audio):
     FakeBackend.download_on_load = True
     worker.send(job("j1", audio))
@@ -718,6 +776,80 @@ def test_cancelled_download_leaves_only_real_bytes(hf_home, fake_hub_download, m
     assert models.status("Qwen/Qwen3-ASR-0.6B") == ("partial", 2)
 
 
+def test_a_complete_cached_model_is_not_checked_against_the_hub(hf_home, monkeypatch):
+    import huggingface_hub
+
+    from transcribe import download
+
+    calls: list[str] = []
+
+    def offline(repo_id, *a, **k):
+        calls.append(repo_id)
+        raise OSError("offline")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", offline)
+    fake_repo(hf_home, "Qwen/Qwen3-ASR-0.6B", complete=True)
+    events: list[dict] = []
+    assert download.ensure_model("Qwen/Qwen3-ASR-0.6B", events.append) is False
+    assert events == [] and calls == []
+    snap = models.local_snapshot("Qwen/Qwen3-ASR-0.6B")
+    assert snap is not None and (snap / "config.json").exists()
+    # Missing a file the loader needs: not complete, so the Hub is asked.
+    assert models.local_snapshot("Qwen/Qwen3-ASR-0.6B", ("vocab.json",)) is None
+    assert download.ensure_model("Qwen/Qwen3-ASR-0.6B", events.append, needs=("vocab.json",)) is False
+    assert calls == ["Qwen/Qwen3-ASR-0.6B"]
+
+
+def test_a_partial_model_is_still_completed(hf_home, fake_hub_download, monkeypatch):
+    download, events = fake_hub_download
+    fake_repo(hf_home, "Qwen/Qwen3-ASR-0.6B", complete=False)
+    ran: list[str] = []
+    monkeypatch.setattr(download, "_run_child", lambda repo_id, *a: ran.append(repo_id))
+    assert download.ensure_model("Qwen/Qwen3-ASR-0.6B", events.append)
+    assert ran == ["Qwen/Qwen3-ASR-0.6B"] and models.local_snapshot("Qwen/Qwen3-ASR-0.6B") is None
+
+
+def test_cancel_keeps_the_partial_files_of_other_downloads(hf_home, fake_hub_download, monkeypatch):
+    from filelock import FileLock
+
+    download, events = fake_hub_download
+    blobs = hf_home / "models--Qwen--Qwen3-ASR-0.6B" / "blobs"
+    blobs.mkdir(parents=True)
+    older = blobs / "aaa.11111111.incomplete"  # already there: some other download's file
+    older.write_bytes(b"x" * 10)
+    locks = hf_home / ".locks" / "models--Qwen--Qwen3-ASR-0.6B"
+    locks.mkdir(parents=True)
+    busy = FileLock(str(locks / "bbb.lock"))  # a concurrent download writing blob "bbb" right now
+
+    def child(repo_id, patterns, counter, should_cancel):
+        (blobs / "ccc.22222222.incomplete").write_bytes(b"x" * 400)  # this transfer's own file
+        (blobs / "bbb.33333333.incomplete").write_bytes(b"x" * 400)  # the concurrent one's, started meanwhile
+        raise Cancelled()
+
+    monkeypatch.setattr(download, "_run_child", child)
+    with busy, pytest.raises(Cancelled):
+        download.ensure_model("Qwen/Qwen3-ASR-0.6B", events.append)
+    assert sorted(p.name for p in blobs.glob("*.incomplete")) == ["aaa.11111111.incomplete", "bbb.33333333.incomplete"]
+
+
+@pytest.mark.parametrize("env, root, hub", [
+    ({}, "~/.cache/huggingface", "~/.cache/huggingface/hub"),
+    ({"HF_HOME": "/h"}, "/h", "/h/hub"),
+    ({"HF_HOME": "/h", "HF_HUB_CACHE": "/m"}, "/h", "/m"),
+])  # fmt: skip
+def test_doctor_reports_the_hub_cache_models_load_from(monkeypatch, capsys, env, root, hub):
+    from transcribe import cli
+
+    for var in ("HF_HOME", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE"):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    cli.main(["doctor", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["hf_cache"] == str(Path(root).expanduser())
+    assert report["hf_hub_cache"] == str(Path(hub).expanduser()) == str(models.hub_cache())
+
+
 def test_unknown_op_and_garbage_do_not_kill_the_worker(worker):
     worker.lines.put("this is not json")
     worker.send({"op": "frobnicate"})
@@ -786,6 +918,7 @@ def test_transcript_path_alongside_formats_and_default_formats(worker, audio, tm
     done = worker.wait_event("file_done", "j1")
     assert set(done["outputs"]) == {"txt"} and done["transcript"] == str(master)
     assert json.loads(master.read_text())["cues"] is None  # no align, no srt: no cues
+    assert [seg["language"] for seg in json.loads(master.read_text())["segments"]] == ["English"] * 3
     worker.send(job("j2", audio, formats=[], output_dir=str(tmp_path / "o2")))  # empty without a master: md
     assert set(worker.wait_event("file_done", "j2")["outputs"]) == {"md"}
     assert "transcript" not in worker.wait_event("file_done", "j2")

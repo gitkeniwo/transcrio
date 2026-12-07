@@ -153,6 +153,12 @@ import Testing
         #expect(ModelCache(doctorHFCache: "/d", environment: ["HF_HOME": "/h"]).root.path == "/d")
         #expect(ModelCache(doctorHFCache: nil, environment: ["HF_HOME": "/h"]).root.path == "/h")
         #expect(ModelCache(doctorHFCache: "", environment: [:], homeDirectory: "/u").root.path == "/u/.cache/huggingface")
+        #expect(ModelCache(doctorHFCache: "/d", environment: [:]).hub.path == "/d/hub")
+        // HF_HUB_CACHE moves the hub out of the root; doctor's own report wins over the environment.
+        #expect(ModelCache(doctorHFCache: "/d", environment: ["HF_HUB_CACHE": "/m"]).hub.path == "/m")
+        #expect(ModelCache(doctorHFCache: "/d", doctorHubCache: "/w", environment: ["HF_HUB_CACHE": "/m"]).hub.path == "/w")
+        #expect(ModelCache(doctorHFCache: "/d", doctorHubCache: "/w").directory(for: .aligner).path
+            == "/w/models--Qwen--Qwen3-ForcedAligner-0.6B")
     }
 
     @Test func directoryNames() {

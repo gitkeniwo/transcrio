@@ -115,8 +115,9 @@ import Testing
     }
 
     @Test func doctorWithNullsAndProblems() throws {
-        let d = try JSONDecoder().decode(DoctorReport.self, from: Data(#"{"ok": false, "ffmpeg": null, "ffprobe": null, "apple_silicon": true, "hf_cache": "/x", "mlx_device": null, "mlx_error": "boom"}"#.utf8))
+        let d = try JSONDecoder().decode(DoctorReport.self, from: Data(#"{"ok": false, "ffmpeg": null, "ffprobe": null, "apple_silicon": true, "hf_cache": "/x", "hf_hub_cache": "/m", "mlx_device": null, "mlx_error": "boom"}"#.utf8))
         #expect(!d.ok)
+        #expect(d.hfCache == "/x" && d.hfHubCache == "/m")
         #expect(d.ffmpeg == nil)
         #expect(d.mlxError == "boom")
     }

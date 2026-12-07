@@ -47,6 +47,9 @@ ASR_LANGUAGES = (
 )  # fmt: skip
 _ALIGNED = tuple(sorted(ALIGNED_LANGUAGES))
 
+# The tokenizer files mlx-qwen3-asr reads besides config and weights.
+TOKENIZER_FILES = ("vocab.json", "merges.txt")
+
 ASR_1_7B = ModelInfo(
     id="1.7b", repo="Qwen/Qwen3-ASR-1.7B", kind="asr", name="Qwen3-ASR 1.7B", params="1.7B",
     size_bytes=4_703_055_333, ram_gb=RAM_1_7B, languages=ASR_LANGUAGES, aligned_languages=_ALIGNED,
@@ -66,6 +69,18 @@ ALIGNER = ModelInfo(
     url="https://huggingface.co/Qwen/Qwen3-ForcedAligner-0.6B",
     notes="Word-level timing for srt/vtt subtitles.",
 )  # fmt: skip
+
+
+def _local_or_repo(repo: str) -> str:
+    """The complete cached snapshot folder of `repo`, else `repo` itself.
+
+    Given a repo id, mlx-qwen3-asr calls `snapshot_download`, which asks the Hub for the file list
+    even when everything is cached; given the folder, it loads from disk without the network.
+    """
+    from ..models import local_snapshot
+
+    snap = local_snapshot(repo, TOKENIZER_FILES)
+    return str(snap) if snap is not None else repo
 
 
 class Qwen3MLXBackend(Backend):
@@ -101,9 +116,9 @@ class Qwen3MLXBackend(Backend):
         if self._session is None:
             from mlx_qwen3_asr import Session
 
-            if on_progress and ensure_model(self.model_id, on_progress, should_cancel):
+            if on_progress and ensure_model(self.model_id, on_progress, should_cancel, needs=TOKENIZER_FILES):
                 on_progress({"event": "progress", "stage": "load", "progress": 0.0})
-            self._session = Session(self.model_id)
+            self._session = Session(_local_or_repo(self.model_id))
 
     def unload(self) -> None:
         self._session = None
@@ -118,9 +133,9 @@ class Qwen3MLXBackend(Backend):
             from mlx_qwen3_asr import ForcedAligner
             from mlx_qwen3_asr.forced_aligner import DEFAULT_FORCED_ALIGNER_MODEL
 
-            if ensure_model(DEFAULT_FORCED_ALIGNER_MODEL, emit, should_cancel):
+            if ensure_model(DEFAULT_FORCED_ALIGNER_MODEL, emit, should_cancel, needs=TOKENIZER_FILES):
                 emit({"event": "progress", "stage": "align", "progress": 0.0})
-            self._aligner = ForcedAligner()
+            self._aligner = ForcedAligner(_local_or_repo(DEFAULT_FORCED_ALIGNER_MODEL))
         return self._aligner
 
     # -- chunk API ------------------------------------------------------------------------
@@ -164,8 +179,12 @@ class Qwen3MLXBackend(Backend):
         final = canonicalize_language(detected) or detected
         text = join_text_parts([c.text for c in chunks], final).strip()
         language = final if request.language is not None else reconcile_language(final, text)
+        # Each segment keeps the language its chunk was aligned in (the forced one, else the
+        # chunk's own), so a later re-alignment can do the same.
         segments = [
-            Segment(text=c.text.strip(), start=c.start, end=c.end) for c in chunks if c.text.strip()
+            Segment(text=c.text.strip(), start=c.start, end=c.end, language=forced or c.language)
+            for c in chunks
+            if c.text.strip()
         ]
         transcript = Transcript(
             text=text,

@@ -55,6 +55,8 @@ class Job:
     transcript_path: Path | None = None  # where the master transcript JSON goes, if wanted
     cancelled: bool = False
     written: list[Path] = field(default_factory=list)
+    downloading: str | None = None  # catalog id of the model this job is downloading right now
+    download_cancelled: bool = False  # `cancel_download` stopped that download
 
 
 @dataclass
@@ -66,6 +68,8 @@ class AlignJob:
     source: Path
     output: Path
     cancelled: bool = False
+    downloading: str | None = None
+    download_cancelled: bool = False
 
 
 @dataclass
@@ -395,17 +399,53 @@ class Server:
             return
         with self._cv:
             flag = self._downloads.get(info.id)
+            task = self._current
+            # A download a job or align started for its model stops the job too: it can't go on without it.
+            if flag is None and isinstance(task, (Job, AlignJob)) and task.downloading == info.id:
+                task.download_cancelled = True
+                self._cv.notify_all()
+                return
         if flag is None:
             self.send({"event": "model_error", "model": info.id, "error": "not downloading"})
         else:
             flag.set()
+
+    def _job_downloading(self, model: str) -> bool:
+        """Whether the running job or align is downloading `model` (a catalog id). Call with `_cv` held."""
+        return isinstance(self._current, (Job, AlignJob)) and self._current.downloading == model
+
+    @staticmethod
+    def _track_download(task: Job | AlignJob, event: dict[str, Any]) -> bool:
+        """Note on `task` which model it is downloading, from its progress events. True while one is."""
+        if event.get("event") != "progress":
+            return False
+        if event.get("stage") == "download" and (event.get("progress") or 0) < 1:
+            known = models.find(str(event.get("model_id") or event.get("model") or ""))
+            task.downloading = known.id if known else event.get("model")
+            return True
+        task.downloading = None
+        return False
+
+    def _download_stopped(self, task: Job | AlignJob) -> str | None:
+        """After `task` was cancelled: tell the Models window the download it showed has stopped.
+
+        Returns an error message when the stop came from `cancel_download` rather than from
+        cancelling the task itself, so the task can report that it failed for want of its model.
+        """
+        model = task.downloading
+        if model is not None:
+            self.send({"event": "model_error", "model": model, "error": "cancelled", "cancelled": True})
+        if task.download_cancelled and not task.cancelled and not self._stopping:
+            known = models.find(model) if model else None
+            return f"the download of {known.name if known else model or 'the model'} was cancelled"
+        return None
 
     def op_remove_model(self, op: dict[str, Any]) -> None:
         info = self._resolve(op)
         if info is None:
             return
         with self._cv:
-            if info.id in self._downloads:
+            if info.id in self._downloads or self._job_downloading(info.id):
                 self.send({"event": "model_error", "model": info.id, "error": "is downloading"})
                 return
             backend = self._backend
@@ -527,8 +567,11 @@ class Server:
 
         def ev(event: dict[str, Any]) -> None:
             self.send({"id": task.id, **event})
-            if event.get("event") == "progress" and event.get("stage") != "download":
+            if event.get("event") == "progress" and not self._track_download(task, event):
                 self._report_loaded()  # the aligner loads on the first segment
+
+        def stop() -> bool:
+            return task.cancelled or self._stopping or (task.download_cancelled and task.downloading is not None)
 
         try:
             # Only the aligner is needed: keep whatever backend is in memory rather than switching
@@ -536,10 +579,11 @@ class Server:
             backend = self._backend or self._switch_to(None)
             transcript = align_saved(
                 backend, task.transcript, task.source, task.output,
-                on_progress=ev, should_cancel=lambda: task.cancelled or self._stopping,
+                on_progress=ev, should_cancel=stop,
             )  # fmt: skip
         except Cancelled:
-            self.send({"event": "align_error", "id": task.id, "message": "cancelled", "cancelled": True})
+            reason = self._download_stopped(task)
+            self.send({"event": "align_error", "id": task.id, "message": reason or "cancelled", "cancelled": reason is None})
             return
         except Exception as exc:
             self.send({"event": "align_error", "id": task.id, "message": str(exc) or type(exc).__name__})
@@ -550,19 +594,14 @@ class Server:
         })  # fmt: skip
 
     def _run_job(self, job: Job) -> None:
-        downloading: list[dict[str, Any]] = []  # the model download in progress, if any
-
         def ev(event: dict[str, Any]) -> None:
             self.send({"id": job.id, **event})
-            if event.get("event") == "progress":
-                if event.get("stage") == "download" and (event.get("progress") or 0) < 1:
-                    downloading[:] = [event]
-                else:
-                    downloading.clear()
-                    self._report_loaded()  # e.g. the aligner, which loads mid-job on the first srt/vtt chunk
+            if event.get("event") == "progress" and not self._track_download(job, event):
+                self._report_loaded()  # e.g. the aligner, which loads mid-job on the first srt/vtt chunk
 
         def stop() -> bool:
-            return job.cancelled or self._stopping
+            # A cancelled download only counts while it is still running; once the model is in, the job goes on.
+            return job.cancelled or self._stopping or (job.download_cancelled and job.downloading is not None)
 
         started = time.monotonic()
         try:
@@ -627,12 +666,11 @@ class Server:
         except Cancelled as stopped:
             for path in job.written:
                 path.unlink(missing_ok=True)
-            if downloading:  # tell the Models window too: the download it shows has stopped
-                dl = downloading[0]
-                known = models.find(str(dl.get("model_id") or dl.get("model") or ""))
-                self.send({"event": "model_error", "model": known.id if known else dl.get("model"),
-                           "error": "cancelled", "cancelled": True})  # fmt: skip
-            ev({"event": "file_stopped", "stopped_at": round(stopped.stopped_at, 2)})
+            reason = self._download_stopped(job)
+            if reason is not None:
+                ev({"event": "file_error", "error": reason})
+            else:
+                ev({"event": "file_stopped", "stopped_at": round(stopped.stopped_at, 2)})
         except Exception as exc:
             for path in job.written:
                 path.unlink(missing_ok=True)

@@ -123,7 +123,11 @@ class Backend(ABC):
     def assemble(self, chunks: list[ChunkResult], duration: float, request: TranscribeRequest) -> Transcript:
         """Join the chunk results into a `Transcript` (segments only; cues come from `align_chunk`)."""
         language = next((c.language for c in chunks if c.language), "unknown")
-        segments = [Segment(c.text.strip(), c.start, c.end) for c in chunks if c.text.strip()]
+        segments = [
+            Segment(c.text.strip(), c.start, c.end, language=request.language or c.language or None)
+            for c in chunks
+            if c.text.strip()
+        ]
         return Transcript(
             text=" ".join(s.text for s in segments),
             language=language,
