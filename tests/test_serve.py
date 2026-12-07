@@ -776,6 +776,29 @@ def test_cancelled_download_leaves_only_real_bytes(hf_home, fake_hub_download, m
     assert models.status("Qwen/Qwen3-ASR-0.6B") == ("partial", 2)
 
 
+def test_cancel_keeps_the_partial_files_of_other_downloads(hf_home, fake_hub_download, monkeypatch):
+    from filelock import FileLock
+
+    download, events = fake_hub_download
+    blobs = hf_home / "models--Qwen--Qwen3-ASR-0.6B" / "blobs"
+    blobs.mkdir(parents=True)
+    older = blobs / "aaa.11111111.incomplete"  # already there: some other download's file
+    older.write_bytes(b"x" * 10)
+    locks = hf_home / ".locks" / "models--Qwen--Qwen3-ASR-0.6B"
+    locks.mkdir(parents=True)
+    busy = FileLock(str(locks / "bbb.lock"))  # a concurrent download writing blob "bbb" right now
+
+    def child(repo_id, patterns, counter, should_cancel):
+        (blobs / "ccc.22222222.incomplete").write_bytes(b"x" * 400)  # this transfer's own file
+        (blobs / "bbb.33333333.incomplete").write_bytes(b"x" * 400)  # the concurrent one's, started meanwhile
+        raise Cancelled()
+
+    monkeypatch.setattr(download, "_run_child", child)
+    with busy, pytest.raises(Cancelled):
+        download.ensure_model("Qwen/Qwen3-ASR-0.6B", events.append)
+    assert sorted(p.name for p in blobs.glob("*.incomplete")) == ["aaa.11111111.incomplete", "bbb.33333333.incomplete"]
+
+
 def test_unknown_op_and_garbage_do_not_kill_the_worker(worker):
     worker.lines.put("this is not json")
     worker.send({"op": "frobnicate"})
